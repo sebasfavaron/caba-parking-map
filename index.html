@@ -50,6 +50,20 @@ h1 { margin: 0; font-family: var(--display); font-weight: 700; font-size: 26px; 
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .clock { font-family: var(--mono); font-size: 12px; color: var(--soft); }
+.hours { display: flex; flex-direction: column; gap: 6px; }
+.hours[hidden] { display: none; }
+.bars { display: grid; grid-template-columns: repeat(24, 1fr); gap: 2px; height: 56px; align-items: end; cursor: pointer;
+  touch-action: pan-y; user-select: none; -webkit-user-select: none; border-radius: 4px; }
+.bars span { display: flex; flex-direction: column; justify-content: flex-end; height: 100%; border-radius: 2px; opacity: .4; }
+.bars span.on { opacity: 1; background: color-mix(in srgb, var(--fg) 8%, transparent); box-shadow: 0 0 0 1.5px var(--fg); }
+.bars b { display: block; min-height: 0; }
+.bars b.m { background: var(--prog); }
+.bars b.f { background: var(--ok); border-radius: 0 0 2px 2px; }
+.ticks { display: grid; grid-template-columns: repeat(24, 1fr); font-family: var(--mono); font-size: 10px; color: var(--soft); margin-top: -2px; }
+.ticks span { text-align: center; white-space: nowrap; overflow: visible; }
+.hours .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.hours .at { font-size: 13px; line-height: 1.35; }
+.hours .route { margin-top: 0; padding: 4px 10px; font-size: 13px; white-space: nowrap; }
 .locate { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; font: 600 15px var(--body); color: #fff;
   background: var(--accent); border: 0; border-radius: 8px; padding: 11px 12px; cursor: pointer; margin-top: 10px; }
 .locate svg { width: 18px; height: 18px; }
@@ -161,7 +175,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   </div>
 
   <div class="sec" id="nearSec" hidden>
-    <span class="label">Cerca tuyo, ahora</span>
+    <span class="label" id="nearLabel">Cerca tuyo, ahora</span>
     <p class="locmsg" id="locMsg"></p>
     <ul class="near" id="near"></ul>
   </div>
@@ -201,6 +215,11 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
       <button id="m-medido" aria-pressed="false">Medido</button>
     </div>
     <div class="clock" id="clock" hidden></div>
+    <div class="hours" id="hours" hidden>
+      <div class="bars" id="bars" role="slider" tabindex="0" aria-label="Hora que muestra el mapa" aria-valuemin="0" aria-valuemax="23" aria-valuenow="0"></div>
+      <div class="ticks" id="ticks" aria-hidden="true"></div>
+      <div class="row"><span class="at" id="hoursAt"></span><button class="route" id="hoursNow" hidden>Volver a ahora</button></div>
+    </div>
     <ul class="legend" id="legend"></ul>
     <p class="hint" id="hint"></p>
   </div>
@@ -359,10 +378,33 @@ function stateAt(i, dow, h) {
   return 'F';
 }
 function stateNow(i) { return stateAt(i, effDow(now.dow, 0), now.h); }
-// when the current state ends: "hasta las 21", "hasta mañana a las 8", "a toda hora"
-function until(i) {
-  const s0 = stateNow(i);
-  for (let step = 1; step <= 168; step++) {
+// state `off` hours from now
+function stateOff(i, off) {
+  const hh = now.h + off, day = Math.floor(hh / 24);
+  return stateAt(i, effDow((now.dow + day) % 7, day), hh % 24);
+}
+// hour slider: the map shows the state tOff hours from now. hrs holds the next 24 hours of every kerb (0 F, 1 M, 2 N)
+let tOff = 0, hrs = null, hrsKey = '';
+function buildHours() {
+  const key = `${now.y}-${now.mo}-${now.d}-${now.h}-${HOLIDAYS.size}`;
+  if (key === hrsKey) return;
+  hrsKey = key; const n = D.n; hrs = new Uint8Array(24 * n);
+  for (let o = 0; o < 24; o++) for (let i = 0; i < n; i++) { const st = stateOff(i, o); hrs[o * n + i] = st === 'F' ? 0 : st === 'M' ? 1 : 2; }
+}
+const stateShown = i => 'FMN'[hrs[tOff * D.n + i]];
+// "ahora", "a las 21", "mañana a las 3"
+function whenTxt(off) {
+  if (!off) return 'ahora';
+  const hh = now.h + off, day = Math.floor(hh / 24), h = hh % 24;
+  if (h === 0) return 'a la medianoche';
+  const at = h === 1 ? 'a la 1' : `a las ${h}`;
+  return day === 0 ? at : `mañana ${at}`;
+}
+const cap = t => t[0].toUpperCase() + t.slice(1);
+// when the state at hour `base` ends: "hasta las 21", "hasta mañana a las 8", "a toda hora"
+function until(i, base = 0) {
+  const s0 = stateOff(i, base);
+  for (let step = base + 1; step <= base + 168; step++) {
     const hh = now.h + step, day = Math.floor(hh / 24), h = hh % 24, dow = (now.dow + day) % 7;
     if (stateAt(i, effDow(dow, day), h) === s0) continue;
     if (day === 0) return `hasta las ${h}`;
@@ -375,16 +417,20 @@ const NOW_WORD = { F: 'Gratis', M: 'Se paga con Blinkay', N: 'Prohibido' };
 function catOf(i) {
   if (mode === 'regla') return D.rc[i];
   if (mode === 'medido') return D.tc[i];
-  return stateNow(i);
+  return stateShown(i);
 }
 function rebuild() {
+  buildHours();
   const tmp = {};
   for (const it of MODES[mode]) tmp[it.k] = [];
   for (let i = 0; i < D.n; i++) tmp[catOf(i)].push(i);
   buckets = {}; counts = {};
   for (const k in tmp) { buckets[k] = Int32Array.from(tmp[k]); counts[k] = tmp[k].length; }
-  renderLegend(); dirty = true;
+  opens = new Uint8Array(D.n);
+  if (mode === 'ahora' && tOff) for (let i = 0; i < D.n; i++) opens[i] = hrs[i] === 2 && hrs[tOff * D.n + i] !== 2 ? 1 : 0;
+  renderLegend(); renderBars(); dirty = true;
 }
+let opens = null;
 
 function readColors() {
   const cs = getComputedStyle(document.documentElement);
@@ -401,13 +447,14 @@ function renderLegend() {
     const b = document.createElement('button');
     b.setAttribute('aria-pressed', hidden[mode].has(it.k) ? 'false' : 'true');
     b.innerHTML = `<span class="sw" style="background:var(${it.c})"></span><span class="txt"></span><span class="n">${fmt.format(counts[it.k] || 0)}</span>`;
-    b.querySelector('.txt').textContent = it.label;
+    b.querySelector('.txt').textContent = mode === 'ahora' ? it.label.replace('ahora', whenTxt(tOff)) : it.label;
     b.title = 'Mostrar u ocultar';
     b.onclick = () => { hidden[mode].has(it.k) ? hidden[mode].delete(it.k) : hidden[mode].add(it.k); renderLegend(); dirty = true; };
     li.appendChild(b); ul.appendChild(li);
   }
   document.getElementById('hint').textContent = HINTS[mode];
   const clock = document.getElementById('clock'); clock.hidden = mode !== 'ahora';
+  document.getElementById('hours').hidden = mode !== 'ahora';
   clock.textContent = `${DAYS[now.dow]} ${String(now.h).padStart(2, '0')}:${now.m} en Buenos Aires${holidayIn(0) ? ' · feriado' : ''}`;
 }
 
@@ -437,6 +484,7 @@ function visible(i, m) {
   const b = D.bb, k = view.k;
   return !(b[i*4+2] * k + view.tx < -m || b[i*4] * k + view.tx > W + m || b[i*4+3] * k + view.ty < -m || b[i*4+1] * k + view.ty > H + m);
 }
+let barsKey = '', barsT = 0;
 function draw() {
   dirty = false;
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -456,10 +504,19 @@ function draw() {
   for (const it of MODES[mode]) {
     if (hidden[mode].has(it.k) || (live && it.k === 'N')) continue;
     const ids = buckets[it.k]; if (!ids) continue;
+    const thick = mode === 'ahora' && tOff > 0 && it.k !== 'N';
     ctx.beginPath();
-    for (let j = 0; j < ids.length; j++) { const i = ids[j]; if (visible(i, 10)) strokeSeg(i); }
+    for (let j = 0; j < ids.length; j++) { const i = ids[j]; if (visible(i, 10) && !(thick && opens[i])) strokeSeg(i); }
     ctx.strokeStyle = colors[it.c]; ctx.lineWidth = lw; ctx.stroke();
+    if (thick) {
+      ctx.beginPath();
+      for (let j = 0; j < ids.length; j++) { const i = ids[j]; if (opens[i] && visible(i, 10)) strokeSeg(i); }
+      ctx.lineWidth = lw * 2.2 + 1; ctx.stroke();
+    }
   }
+  // the bars count what is on screen: recount a moment after the map stops moving
+  const vk = `${view.k},${view.tx},${view.ty},${W},${H}`;
+  if (vk !== barsKey) { barsKey = vk; clearTimeout(barsT); barsT = setTimeout(renderBars, 150); }
   if (selected >= 0) {
     ctx.beginPath(); strokeSeg(selected);
     ctx.strokeStyle = colors['--fg']; ctx.lineWidth = lw + 5; ctx.stroke();
@@ -641,8 +698,8 @@ function showCard(i) {
   if (D.ade[i] > 0 || D.aha[i] > 0) parts.push(`altura ${D.ade[i]}–${D.aha[i]}`);
   parts.push(`lado ${D.side[i] === 0 ? 'derecho' : 'izquierdo'}`);
   document.getElementById('cMeta').textContent = parts.join(' · ');
-  const sn = stateNow(i);
-  document.getElementById('cNow').textContent = `Ahora: ${NOW_WORD[sn][0].toLowerCase() + NOW_WORD[sn].slice(1)} ${until(i)}`;
+  const sn = stateOff(i, tOff);
+  document.getElementById('cNow').textContent = `${cap(whenTxt(tOff))}: ${NOW_WORD[sn][0].toLowerCase() + NOW_WORD[sn].slice(1)} ${until(i, tOff)}`;
   document.getElementById('cNowDot').style.background = `var(${MODES.ahora.find(m => m.k === sn).c})`;
   document.getElementById('cRule').textContent = sentence(D.rules[D.rul[i]]);
   const rc = D.rc[i]; const it = MODES.regla.find(m => m.k === rc);
@@ -693,7 +750,64 @@ document.getElementById('zbase').onclick = () => {
 };
 syncBase();
 
+// bar per hour: how many kerbs on screen you can park on (green free, blue paid). Tap or drag to move the map in time.
+const barsEl = document.getElementById('bars'), ticksEl = document.getElementById('ticks');
+for (let o = 0; o < 24; o++) { barsEl.insertAdjacentHTML('beforeend', '<span><b class="m"></b><b class="f"></b></span>'); ticksEl.appendChild(document.createElement('span')); }
+const DAY3 = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+function renderBars() {
+  if (!D || !hrs || mode !== 'ahora') return;
+  const n = D.n, f = new Int32Array(24), m = new Int32Array(24); let opened = 0;
+  for (let i = 0; i < n; i++) {
+    if (!visible(i, 0)) continue;
+    for (let o = 0; o < 24; o++) { const c = hrs[o * n + i]; if (c === 0) f[o]++; else if (c === 1) m[o]++; }
+    if (tOff && hrs[i] === 2 && hrs[tOff * n + i] !== 2) opened++;
+  }
+  // the axis starts below the quietest hour so the change between hours shows; a flat day stays flat
+  let max = 1, min = Infinity; for (let o = 0; o < 24; o++) { max = Math.max(max, f[o] + m[o]); min = Math.min(min, f[o] + m[o]); }
+  const base = Math.max(0, min - (max - min)), span = Math.max(1, max - base);
+  const cols = barsEl.children, fmt = new Intl.NumberFormat('es-AR');
+  for (let o = 0; o < 24; o++) {
+    const c = cols[o];
+    c.className = o === tOff ? 'on' : '';
+    const tot = f[o] + m[o], hgt = max === base ? 100 : Math.max(4, (tot - base) / span * 100);
+    c.firstChild.style.height = (tot ? m[o] / tot * hgt : 0) + '%';
+    c.lastChild.style.height = (tot ? f[o] / tot * hgt : 0) + '%';
+    const hh = now.h + o, h = hh % 24;
+    ticksEl.children[o].textContent = h === 0 ? DAY3[(now.dow + Math.floor(hh / 24)) % 7] : o === 0 || h % 6 === 0 ? String(h) : '';
+  }
+  const total = f[tOff] + m[tOff];
+  const w = whenTxt(tOff);
+  document.getElementById('hoursAt').textContent = `${cap(w)}: ${fmt.format(total)} lados de cuadra en pantalla para estacionar` +
+    (opened ? `, ${fmt.format(opened)} se liberan (más gruesos)` : '');
+  barsEl.setAttribute('aria-valuenow', tOff);
+  barsEl.setAttribute('aria-valuetext', `${w}, ${total} lados de cuadra para estacionar`);
+  document.getElementById('hoursNow').hidden = tOff === 0;
+}
+function setHour(o) {
+  o = Math.max(0, Math.min(23, o));
+  if (o === tOff) return;
+  tOff = o;
+  document.getElementById('nearLabel').textContent = `Cerca tuyo, ${whenTxt(tOff)}`;
+  rebuild();
+  if (selected >= 0) showCard(selected);
+  if (me) renderNear();
+}
+const hourAt = e => { const r = barsEl.getBoundingClientRect(); return Math.floor((e.clientX - r.left) / r.width * 24); };
+let barsDrag = false;
+barsEl.addEventListener('pointerdown', e => { barsDrag = true; barsEl.setPointerCapture(e.pointerId); setHour(hourAt(e)); });
+barsEl.addEventListener('pointermove', e => { if (barsDrag) setHour(hourAt(e)); });
+barsEl.addEventListener('pointerup', () => { barsDrag = false; });
+barsEl.addEventListener('pointercancel', () => { barsDrag = false; });
+barsEl.addEventListener('keydown', e => {
+  const k = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+  if (k) { e.preventDefault(); setHour(tOff + k); }
+  else if (e.key === 'Home') { e.preventDefault(); setHour(0); }
+  else if (e.key === 'End') { e.preventDefault(); setHour(23); }
+});
+document.getElementById('hoursNow').onclick = () => setHour(0);
+
 function setMode(m) {
+  if (m !== 'ahora' && tOff) { tOff = 0; document.getElementById('nearLabel').textContent = 'Cerca tuyo, ahora'; }
   mode = m;
   for (const x of ['ahora', 'regla', 'medido']) document.getElementById('m-' + x).setAttribute('aria-pressed', String(x === m));
   if (D) rebuild();
@@ -702,7 +816,7 @@ for (const m of ['ahora', 'regla', 'medido']) document.getElementById('m-' + m).
 setInterval(() => {
   const n = baNow(), changed = n.h !== now.h || n.dow !== now.dow; now = n;
   if (!D) return;
-  if (changed) { if (mode === 'ahora') rebuild(); if (me) renderNear(); }
+  if (changed) { if (tOff) { tOff--; document.getElementById('nearLabel').textContent = `Cerca tuyo, ${whenTxt(tOff)}`; } if (mode === 'ahora') rebuild(); if (me) renderNear(); }
   else renderLegend();
   if (selected >= 0) showCard(selected);
   if (changed) renderPark();
@@ -737,14 +851,14 @@ function midOf(i) {
   const n = D.len[i] - 1, a = (D.off[i] + Math.floor(n / 2)) * 2, b = (D.off[i] + Math.ceil(n / 2)) * 2;
   return [(D.xy[a] + D.xy[b]) / 2, (D.xy[a + 1] + D.xy[b + 1]) / 2];
 }
-function nearest(wx, wy, R) {
+function nearest(wx, wy, R, off = 0) {
   const C = D.CELL, best = new Map();
   for (let cx = Math.floor((wx - R) / C); cx <= Math.floor((wx + R) / C); cx++)
     for (let cy = Math.floor((wy - R) / C); cy <= Math.floor((wy + R) / C); cy++) {
       const a = D.grid.get(cx * 100000 + cy); if (!a) continue;
       for (const i of a) {
         if (/Sendero|Peatonal/.test(D.types[D.typ[i]] || '')) continue;
-        const s = stateNow(i); if (s === 'N') continue;
+        const s = stateOff(i, off); if (s === 'N') continue;
         const d = distTo(i, wx, wy); if (d > R) continue;
         const key = D.st[i] + ':' + D.ade[i];          // both kerbs of one block count once
         const cur = best.get(key);
@@ -764,7 +878,7 @@ function renderNear() {
   if (me.x < x0 - 500 || me.x > x1 + 500 || me.y < y0 - 500 || me.y > y1 + 500) {
     locMsg.textContent = 'Estás fuera de la Ciudad: el mapa solo tiene las calles de CABA.'; nearUl.innerHTML = ''; return;
   }
-  let list = nearest(me.x, me.y, 300); if (list.length < 5) list = nearest(me.x, me.y, 800);
+  let list = nearest(me.x, me.y, 300, tOff); if (list.length < 5) list = nearest(me.x, me.y, 800, tOff);
   list = list.slice(0, 5);
   locMsg.textContent = list.length ? '' : 'No encontré lugares a menos de 800 m.';
   nearUl.innerHTML = '';
@@ -773,7 +887,7 @@ function renderNear() {
     b.innerHTML = '<i></i><span><div class="nm"></div><div class="st"></div></span><span class="d"></span>';
     b.querySelector('i').style.background = `var(${MODES.ahora.find(m => m.k === s).c})`;
     b.querySelector('.nm').textContent = blockName(i);
-    b.querySelector('.st').textContent = `${NOW_WORD[s]} ${until(i)}`;
+    b.querySelector('.st').textContent = `${NOW_WORD[s]} ${until(i, tOff)}`;
     b.querySelector('.d').textContent = `${Math.round(d / 10) * 10} m`;
     if (i === selected) b.setAttribute('aria-current', 'true');
     b.onclick = () => {
@@ -840,6 +954,7 @@ function huntPick(note) {
 }
 function huntStart() {
   if (!D) return;
+  if (tOff) setHour(0);
   hunt = { tried: new Set(), target: -1, reached: false };
   if (!me) { pendingHunt = true; startLocate(true); return; }
   huntPick();
