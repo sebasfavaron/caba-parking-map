@@ -67,6 +67,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .route { margin-top: 4px; font: 600 14px var(--body); color: var(--accent); background: transparent; border: 1px solid var(--accent);
   border-radius: 8px; padding: 8px 12px; cursor: pointer; }
 .hunt-go { display: block; width: 100%; margin-top: 8px; }
+.park { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.park .street { font-weight: 700; }
+.park .when { font-weight: 600; line-height: 1.35; }
+.park .row { gap: 8px; justify-content: flex-start; flex-wrap: wrap; }
 .hunt { margin-top: 10px; padding: 10px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .hunt p { margin: 0 0 8px; font-size: 13px; }
 .hunt .row { gap: 8px; justify-content: flex-start; }
@@ -162,6 +166,17 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     <ul class="near" id="near"></ul>
   </div>
 
+  <div class="sec park" id="parkSec" hidden>
+    <span class="label">Tu auto</span>
+    <div class="street" id="pStreet"></div>
+    <div class="when" id="pWhen"></div>
+    <div class="row">
+      <button class="route" id="pShow">Ver en el mapa</button>
+      <button class="route" id="pIcs">Agendar aviso</button>
+      <button class="route" id="pClear">Ya lo saqué</button>
+    </div>
+  </div>
+
   <div class="sec card" id="card" hidden>
     <div class="row"><span class="label">Cordón elegido</span><button class="x" id="cardClose" aria-label="Cerrar">×</button></div>
     <div class="street" id="cStreet"></div>
@@ -171,6 +186,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     <div class="tar" id="cTar"></div>
     <button class="route" id="cRoute">Cómo llegar en auto</button>
     <button class="route" id="cShare">Compartir</button>
+    <button class="route" id="cPark">Estacioné acá</button>
     <p class="locmsg" id="cRouteTxt"></p>
     <div class="hunt" id="hunt" hidden>
       <p id="huntTxt"></p>
@@ -331,7 +347,7 @@ for (const y of [now.y, now.y + 1])
   fetch(`https://api.argentinadatos.com/v1/feriados/${y}`).then(r => r.ok ? r.json() : []).then(list => {
     let added = false;
     for (const f of list) if (f.tipo !== 'puente' && !HOLIDAYS.has(f.fecha)) { HOLIDAYS.add(f.fecha); added = true; }
-    if (added && D) { rebuild(); if (selected >= 0) showCard(selected); if (me) renderNear(); }
+    if (added && D) { rebuild(); if (selected >= 0) showCard(selected); if (me) renderNear(); renderPark(); }
   }).catch(() => {});
 // state of kerb i on day dow (0 = Sunday) during hour h: F free, M metered (pay), N no parking
 function stateAt(i, dow, h) {
@@ -452,6 +468,15 @@ function draw() {
     ctx.strokeStyle = colors[it ? it.c : '--fg']; ctx.lineWidth = lw + 1.5; ctx.stroke();
   }
   if (view.k > 0.9 && !(basemap && basemapOk)) drawLabels();
+  if (parked && parked.i >= 0) {
+    // halfway along the block: average of the one or two middle points
+    const n = D.len[parked.i] - 1, a = (D.off[parked.i] + Math.floor(n / 2)) * 2, b = (D.off[parked.i] + Math.ceil(n / 2)) * 2;
+    const sx = (D.xy[a] + D.xy[b]) / 2 * view.k + view.tx, sy = (D.xy[a + 1] + D.xy[b + 1]) / 2 * view.k + view.ty;
+    ctx.beginPath(); ctx.arc(sx, sy, 11, 0, Math.PI * 2);
+    ctx.fillStyle = colors['--fg']; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = '#fff'; ctx.stroke();
+    ctx.fillStyle = colors['--bg']; ctx.font = '700 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('P', sx, sy + 0.5);
+  }
   if (route && route.i === selected) {
     const pts = route.pts;
     ctx.beginPath(); ctx.moveTo(pts[0] * view.k + view.tx, pts[1] * view.k + view.ty);
@@ -586,8 +611,8 @@ function syncHash(i) {
   const h = i < 0 ? '' : blockHash(i);
   if (location.hash !== h) history.replaceState(null, '', h || location.pathname + location.search);
 }
-function blockFromHash() {
-  const m = /^#c=([^:]+):(\d+):([di])$/.exec(location.hash);
+function blockFromHash(h = location.hash) {
+  const m = /^#c=([^:]+):(\d+):([di])$/.exec(h);
   if (!m) return -1;
   const name = norm(decodeURIComponent(m[1].replace(/_/g, '%20'))), ade = +m[2], side = m[3] === 'd' ? 0 : 1;
   const st = D.streets.findIndex(s => norm(s) === name);
@@ -681,6 +706,7 @@ setInterval(() => {
   if (changed) { if (mode === 'ahora') rebuild(); if (me) renderNear(); }
   else renderLegend();
   if (selected >= 0) showCard(selected);
+  if (changed) renderPark();
 }, 30000);
 
 // live location: a dot on the map and the closest kerbs where you can park right now
@@ -821,7 +847,11 @@ document.getElementById('huntNext').onclick = () => {
   if (hunt.target >= 0) hunt.tried.add(blockKey(hunt.target));
   huntPick();
 };
-document.getElementById('huntStop').onclick = () => huntEnd('Listo. Fijate el cartel de la cuadra por las dudas.');
+document.getElementById('huntStop').onclick = () => {
+  const i = hunt && hunt.target >= 0 ? hunt.target : selected;
+  if (i >= 0) park(i);
+  huntEnd('Listo, lo guardé en "Tu auto". Fijate el cartel de la cuadra por las dudas.');
+};
 
 function centerOnMe() { if (me) fit(me.x - 180, me.y - 180, me.x + 180, me.y + 180, 20); }
 function startLocate(forRoute) {
@@ -860,6 +890,85 @@ document.getElementById('zme').onclick = () => startLocate();
 const tp = document.getElementById('togglePanel');
 tp.onclick = () => { const p = document.getElementById('panel'); const c = p.classList.toggle('collapsed'); tp.textContent = c ? 'Mostrar' : 'Ocultar'; tp.setAttribute('aria-expanded', String(!c)); };
 document.getElementById('cardClose').onclick = () => { if (hunt) huntEnd(); selected = -1; showCard(-1); renderNear(); dirty = true; };
+// "Estacioné acá": remember the block in this browser and say when its rule changes
+let parked = null;   // { h: link of the block, t: when, i: kerb index in the loaded data }
+const pad2 = n => String(n).padStart(2, '0');
+// first hour from now when kerb i reaches one of the states in `want`
+function nextState(i, want) {
+  for (let step = 1; step <= 168; step++) {
+    const hh = now.h + step, day = Math.floor(hh / 24), h = hh % 24, dow = (now.dow + day) % 7;
+    const st = stateAt(i, effDow(dow, day), h);
+    if (want.includes(st)) return { day, h, dow, st };
+  }
+  return null;
+}
+const atTxt = c => c.day === 0 ? `las ${c.h}:00` : c.day === 1 ? `mañana a las ${c.h}:00` : `el ${DAYS[c.dow]} a las ${c.h}:00`;
+const beforeTxt = c => c.day === 0 ? `antes de las ${c.h}:00` : c.day === 1 ? `antes de mañana a las ${c.h}:00` : `antes del ${DAYS[c.dow]} ${c.h}:00`;
+// Buenos Aires is UTC-3 all year
+const instant = c => { const [y, m, d] = dateIn(c.day).split('-').map(Number); return new Date(Date.UTC(y, m - 1, d, c.h + 3)); };
+function parkDeadline() {
+  if (!parked || parked.i < 0) return null;
+  return stateNow(parked.i) === 'N' ? null : nextState(parked.i, ['N']);
+}
+function renderPark() {
+  const sec = document.getElementById('parkSec');
+  if (!parked || !D) { sec.hidden = true; return; }
+  sec.hidden = false;
+  const i = parked.i;
+  if (i < 0) { document.getElementById('pStreet').textContent = 'No encuentro la cuadra donde lo dejaste.'; document.getElementById('pWhen').textContent = ''; return; }
+  document.getElementById('pStreet').textContent = blockName(i);
+  const s = stateNow(i), lines = [];
+  if (s === 'N') lines.push('Ahora no se puede estacionar ahí: movelo.');
+  else {
+    const n = nextState(i, ['N']);
+    lines.push(n ? `Movelo ${beforeTxt(n)}.` : 'Se puede estacionar a toda hora: no hace falta moverlo.');
+    if (s === 'F') { const m = nextState(i, ['M']); if (m && (!n || m.day * 24 + m.h < n.day * 24 + n.h)) lines.push(`Desde ${atTxt(m)} se paga con Blinkay.`); }
+    else lines.push(`Ahora se paga con Blinkay ${until(i)}.`);
+  }
+  document.getElementById('pWhen').textContent = lines.join(' ');
+  document.getElementById('pIcs').hidden = !parkDeadline();
+}
+function loadPark() {
+  try { parked = JSON.parse(localStorage.getItem('parked') || 'null'); } catch (e) { parked = null; }
+  if (parked && D) parked.i = blockFromHash(parked.h);
+  renderPark(); dirty = true;
+}
+function park(i) {
+  parked = { h: blockHash(i), t: Date.now(), i };
+  try { localStorage.setItem('parked', JSON.stringify({ h: parked.h, t: parked.t })); } catch (e) {}
+  renderPark(); dirty = true;
+}
+document.getElementById('cPark').onclick = () => { if (selected >= 0) park(selected); };
+document.getElementById('pClear').onclick = () => {
+  parked = null; try { localStorage.removeItem('parked'); } catch (e) {}
+  renderPark(); dirty = true;
+};
+document.getElementById('pShow').onclick = () => {
+  if (!parked || parked.i < 0) return;
+  const i = parked.i; if (hunt) huntEnd();
+  selected = i; showCard(i); dirty = true;
+  fit(D.bb[i*4] - 150, D.bb[i*4+1] - 150, D.bb[i*4+2] + 150, D.bb[i*4+3] + 150, 20);
+};
+// a calendar file with an alarm half an hour before the rule changes
+document.getElementById('pIcs').onclick = () => {
+  const c = parkDeadline(); if (!c) return;
+  const end = instant(c), start = new Date(end - 30 * 60000);
+  const z = d => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const esc = t => t.replace(/[\\;,]/g, m => '\\' + m);
+  const url = location.origin + location.pathname + parked.h;
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//mapa.ballbox.app//estacione//ES', 'BEGIN:VEVENT',
+    `UID:${parked.t}@mapa.ballbox.app`, `DTSTAMP:${z(new Date())}`, `DTSTART:${z(start)}`, `DTEND:${z(end)}`,
+    `SUMMARY:${esc('Mover el auto: ' + blockName(parked.i))}`,
+    `DESCRIPTION:${esc(`Desde las ${c.h}:00 no se puede estacionar ahí. ${url}`)}`, `URL:${url}`,
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Mover el auto', 'TRIGGER:PT0M', 'END:VALARM',
+    'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' }));
+  a.download = 'mover-el-auto.ics'; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
+window.addEventListener('storage', e => { if (e.key === 'parked') loadPark(); });
+
 document.getElementById('cShare').onclick = async () => {
   if (selected < 0) return;
   const i = selected, url = location.origin + location.pathname + blockHash(i);
@@ -909,6 +1018,7 @@ fetch('kerbs.json').then(r => { if (!r.ok) throw new Error(r.status); return r.j
   dl.innerHTML = opts.map(s => `<option value="${s.replace(/"/g, '&quot;')}"></option>`).join('');
   document.getElementById('loading').hidden = true;
   rebuild();
+  loadPark();
   if (!openFromHash()) fit(...D.ext, 24);
 }).catch(err => { document.getElementById('loading').textContent = 'No se pudieron cargar los datos del mapa (' + err.message + ').'; });
 })();
