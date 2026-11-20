@@ -66,6 +66,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .card .now { font-weight: 600; line-height: 1.35; display: flex; gap: 8px; align-items: flex-start; }
 .route { margin-top: 4px; font: 600 14px var(--body); color: var(--accent); background: transparent; border: 1px solid var(--accent);
   border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+.hunt-go { display: block; width: 100%; margin-top: 8px; }
+.hunt { margin-top: 10px; padding: 10px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.hunt p { margin: 0 0 8px; font-size: 13px; }
+.hunt .row { gap: 8px; justify-content: flex-start; }
 .route[disabled] { opacity: .6; cursor: default; }
 .card .now i { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; margin-top: 4px; }
 
@@ -148,7 +152,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
       <button class="btn toggle-panel" id="togglePanel" aria-expanded="true">Ocultar</button>
     </div>
     <p class="sub">Cada línea es un cordón, de cada lado de la calle, con la regla que fija la Ciudad.</p>
-    <button class="locate" id="locate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>Dónde estaciono cerca mío</span></button>
+    <button class="locate" id="huntGo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l18-8-8 18-2-8z"/></svg><span>Llevame a estacionar</span></button>
+    <button class="route hunt-go" id="locate">Ver dónde estacionar cerca mío</button>
   </div>
 
   <div class="sec" id="nearSec" hidden>
@@ -166,6 +171,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     <div class="tar" id="cTar"></div>
     <button class="route" id="cRoute">Cómo llegar en auto</button>
     <p class="locmsg" id="cRouteTxt"></p>
+    <div class="hunt" id="hunt" hidden>
+      <p id="huntTxt"></p>
+      <div class="row"><button class="route" id="huntNext">Probar otra cuadra</button><button class="route" id="huntStop">Ya estacioné</button></div>
+    </div>
   </div>
 
   <div class="sec">
@@ -425,8 +434,10 @@ function draw() {
     ctx.beginPath(); for (const i of ids) strokeSeg(i);
     ctx.strokeStyle = colors['--accent']; ctx.globalAlpha = 0.28; ctx.lineWidth = lw + 10; ctx.stroke(); ctx.globalAlpha = 1;
   }
+  // while following you live, drop the no-parking kerbs so the map reads at a glance from the car
+  const live = mode === 'ahora' && (watchId !== null || hunt);
   for (const it of MODES[mode]) {
-    if (hidden[mode].has(it.k)) continue;
+    if (hidden[mode].has(it.k) || (live && it.k === 'N')) continue;
     const ids = buckets[it.k]; if (!ids) continue;
     ctx.beginPath();
     for (let j = 0; j < ids.length; j++) { const i = ids[j]; if (visible(i, 10)) strokeSeg(i); }
@@ -696,6 +707,7 @@ function renderNear() {
     b.querySelector('.d').textContent = `${Math.round(d / 10) * 10} m`;
     if (i === selected) b.setAttribute('aria-current', 'true');
     b.onclick = () => {
+      if (hunt) huntEnd();
       selected = i; showCard(i); renderNear(); dirty = true;
       const bx = D.bb;
       fit(Math.min(bx[i*4], me.x), Math.min(bx[i*4+1], me.y), Math.max(bx[i*4+2], me.x), Math.max(bx[i*4+3], me.y), 60);
@@ -741,6 +753,47 @@ async function requestRoute(i, silent) {
 }
 document.getElementById('cRoute').onclick = () => { if (selected >= 0) requestRoute(selected); };
 
+// guided search: drive to the closest block where you can park; when you drive along it and leave
+// without stopping, we take it as full and send you to the next closest one you have not tried
+let hunt = null, pendingHunt = false;
+const huntBox = document.getElementById('hunt'), huntTxt = document.getElementById('huntTxt');
+const blockKey = i => D.st[i] + ':' + D.ade[i];
+function huntPick(note) {
+  let list = nearest(me.x, me.y, 400); if (list.length < 3) list = nearest(me.x, me.y, 1200);
+  const next = list.find(c => !hunt.tried.has(blockKey(c.i)));
+  if (!next) { huntTxt.textContent = 'No quedan cuadras libres cerca. Probá alejarte un poco y tocá "Probar otra cuadra".'; return; }
+  hunt.target = next.i; hunt.reached = false; selected = next.i;
+  showCard(next.i); renderNear(); requestRoute(next.i);
+  huntBox.hidden = false;
+  huntTxt.textContent = (note ? note + ' ' : '') + `Vamos a ${blockName(next.i)}: ${NOW_WORD[next.s][0].toLowerCase() + NOW_WORD[next.s].slice(1)} ${until(next.i)}. ` +
+    'Si pasás por la cuadra sin estacionar, te llevo a la siguiente.';
+}
+function huntStart() {
+  if (!D) return;
+  hunt = { tried: new Set(), target: -1, reached: false };
+  if (!me) { pendingHunt = true; startLocate(true); return; }
+  huntPick();
+}
+function huntEnd(msg) { hunt = null; pendingHunt = false; huntBox.hidden = true; if (msg) routeTxt().textContent = msg; }
+// called on every position while searching
+function huntStep() {
+  if (!hunt || hunt.target < 0) return;
+  const d = distTo(hunt.target, me.x, me.y);
+  if (d < 20) hunt.reached = true;                       // you are driving along the block
+  else if (hunt.reached && d > 40) {                     // you were on it and left: it was full
+    const passed = blockName(hunt.target);
+    hunt.tried.add(blockKey(hunt.target));
+    huntPick(`Pasaste por ${passed} sin estacionar.`);
+  }
+}
+document.getElementById('huntGo').onclick = huntStart;
+document.getElementById('huntNext').onclick = () => {
+  if (!hunt || !me) return;
+  if (hunt.target >= 0) hunt.tried.add(blockKey(hunt.target));
+  huntPick();
+};
+document.getElementById('huntStop').onclick = () => huntEnd('Listo. Fijate el cartel de la cuadra por las dudas.');
+
 function centerOnMe() { if (me) fit(me.x - 180, me.y - 180, me.x + 180, me.y + 180, 20); }
 function startLocate(forRoute) {
   if (!forRoute) {
@@ -756,6 +809,7 @@ function startLocate(forRoute) {
     const moved = !me || Math.hypot(x - me.x, y - me.y) > 25;
     me = { x, y, acc: p.coords.accuracy || 30 }; dirty = true;
     if (pendingRoute >= 0) { const i = pendingRoute; pendingRoute = -1; centered = true; requestRoute(i); }
+    if (pendingHunt) { pendingHunt = false; centered = true; huntPick(); } else huntStep();
     if (!centered) { centered = true; centerOnMe(); }
     if (moved) renderNear();
     // follow the driver: recompute the route after 80 m, at most every 20 s
@@ -765,6 +819,7 @@ function startLocate(forRoute) {
     if (watchId !== null) navigator.geolocation.clearWatch(watchId);
     watchId = null;
     if (pendingRoute >= 0) { pendingRoute = -1; routeTxt().textContent = 'Necesito tu ubicación para armar el camino.'; }
+    if (pendingHunt) { huntEnd(); locMsg.textContent = ''; }
     locMsg.textContent = err.code === 1
       ? 'El navegador no me dio permiso para ver tu ubicación. Activalo en la configuración del sitio y volvé a tocar el botón.'
       : 'No pude obtener tu ubicación. Probá de nuevo.';
@@ -775,7 +830,7 @@ document.getElementById('zme').onclick = () => startLocate();
 
 const tp = document.getElementById('togglePanel');
 tp.onclick = () => { const p = document.getElementById('panel'); const c = p.classList.toggle('collapsed'); tp.textContent = c ? 'Mostrar' : 'Ocultar'; tp.setAttribute('aria-expanded', String(!c)); };
-document.getElementById('cardClose').onclick = () => { selected = -1; showCard(-1); renderNear(); dirty = true; };
+document.getElementById('cardClose').onclick = () => { if (hunt) huntEnd(); selected = -1; showCard(-1); renderNear(); dirty = true; };
 
 const q = document.getElementById('q'), qClear = document.getElementById('qClear');
 function norm(s) { return (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().trim(); }
