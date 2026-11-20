@@ -883,6 +883,7 @@ function startLocate(forRoute) {
     me = { x, y, acc: p.coords.accuracy || 30 }; dirty = true;
     if (pendingRoute >= 0) { const i = pendingRoute; pendingRoute = -1; centered = true; requestRoute(i); }
     if (pendingHunt) { pendingHunt = false; centered = true; huntPick(); } else huntStep();
+    if (pendingPark) { pendingPark = false; centered = true; if (parked && parked.i >= 0) placePark(x, y); }
     if (!centered) { centered = true; centerOnMe(); }
     if (moved) renderNear();
     // follow the driver: recompute the route after 80 m, at most every 20 s
@@ -893,6 +894,7 @@ function startLocate(forRoute) {
     watchId = null;
     if (pendingRoute >= 0) { pendingRoute = -1; routeTxt().textContent = 'Necesito tu ubicación para armar el camino.'; }
     if (pendingHunt) { huntEnd(); locMsg.textContent = ''; }
+    pendingPark = false;
     locMsg.textContent = err.code === 1
       ? 'El navegador no me dio permiso para ver tu ubicación. Activalo en la configuración del sitio y volvé a tocar el botón.'
       : 'No pude obtener tu ubicación. Probá de nuevo.';
@@ -951,16 +953,24 @@ function loadPark() {
   renderPark(); dirty = true;
 }
 // the P goes on the spot of the block closest to you when you tap, even if you already walked away
+// without a position yet, save the middle of the block now and ask for the location; the first fix moves the P
+let pendingPark = false;
 function park(i) {
-  const [x, y] = me ? closestOn(i, me.x, me.y) : midOf(i);
+  parked = { h: blockHash(i), t: Date.now(), i };
+  pendingPark = false;
+  if (me) placePark(me.x, me.y);
+  else { placePark(); pendingPark = true; startLocate(true); }
+}
+function placePark(wx, wy) {
+  const i = parked.i, [x, y] = wx === undefined ? midOf(i) : closestOn(i, wx, wy);
   const ll = toLonLat(x, y).map(v => +v.toFixed(6));
-  parked = { h: blockHash(i), t: Date.now(), i, x, y, ll };
+  Object.assign(parked, { x, y, ll });
   try { localStorage.setItem('parked', JSON.stringify({ h: parked.h, t: parked.t, ll })); } catch (e) {}
   renderPark(); dirty = true;
 }
 document.getElementById('cPark').onclick = () => { if (selected >= 0) park(selected); };
 document.getElementById('pClear').onclick = () => {
-  parked = null; try { localStorage.removeItem('parked'); } catch (e) {}
+  parked = null; pendingPark = false; try { localStorage.removeItem('parked'); } catch (e) {}
   renderPark(); dirty = true;
 };
 document.getElementById('pShow').onclick = () => {
