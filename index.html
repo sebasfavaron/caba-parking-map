@@ -480,8 +480,9 @@ function draw() {
     ctx.beginPath(); ctx.moveTo(pts[0] * view.k + view.tx, pts[1] * view.k + view.ty);
     for (let q = 2; q < pts.length; q += 2) ctx.lineTo(pts[q] * view.k + view.tx, pts[q + 1] * view.k + view.ty);
     ctx.lineJoin = ctx.lineCap = 'round';
-    ctx.lineWidth = 8; ctx.strokeStyle = '#fff'; ctx.globalAlpha = 0.85; ctx.stroke(); ctx.globalAlpha = 1;
-    ctx.lineWidth = 5; ctx.strokeStyle = colors['--accent']; ctx.stroke();
+    // ink colour, not blue: blue already means metered parking on the kerbs
+    ctx.lineWidth = 9; ctx.strokeStyle = colors['--bg']; ctx.globalAlpha = 0.9; ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.lineWidth = 5; ctx.strokeStyle = colors['--fg']; ctx.stroke();
   }
   if (me) {
     const sx = me.x * view.k + view.tx, sy = me.y * view.k + view.ty;
@@ -809,7 +810,7 @@ async function requestRoute(i, silent) {
     }
     const share = full ? kept / full : 1, dist = j.routes[0].distance * share, min = Math.max(1, Math.round(j.routes[0].duration * share / 60));
     const km = dist >= 1000 ? `${(dist / 1000).toFixed(1).replace('.', ',')} km` : `${Math.round(dist / 10) * 10} m`;
-    route = { i, pts: pts.slice(0, cut), txt: `Unos ${min} min en auto · ${km}. La línea azul termina donde empieza la cuadra.` };
+    route = { i, pts: pts.slice(0, cut), txt: `Unos ${min} min en auto · ${km}. El camino termina donde empieza la cuadra.` };
     if (!silent) {
       let x0 = me.x, y0 = me.y, x1 = me.x, y1 = me.y;
       for (let q = 0; q < route.pts.length; q += 2) { x0 = Math.min(x0, route.pts[q]); x1 = Math.max(x1, route.pts[q]); y0 = Math.min(y0, route.pts[q + 1]); y1 = Math.max(y1, route.pts[q + 1]); }
