@@ -64,6 +64,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .near .st { font-size: 12.5px; color: var(--soft); line-height: 1.3; }
 .near .d { font-family: var(--mono); font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
 .card .now { font-weight: 600; line-height: 1.35; display: flex; gap: 8px; align-items: flex-start; }
+.route { margin-top: 4px; font: 600 14px var(--body); color: var(--accent); background: transparent; border: 1px solid var(--accent);
+  border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+.route[disabled] { opacity: .6; cursor: default; }
 .card .now i { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; margin-top: 4px; }
 
 .legend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -161,6 +164,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     <div class="now"><i id="cNowDot"></i><span id="cNow"></span></div>
     <div class="rule"><i id="cDot"></i><span id="cRule"></span></div>
     <div class="tar" id="cTar"></div>
+    <button class="route" id="cRoute">Cómo llegar en auto</button>
+    <p class="locmsg" id="cRouteTxt"></p>
   </div>
 
   <div class="sec">
@@ -229,7 +234,7 @@ const MODES = {
 };
 const HINTS = {
   regla: 'Desde la reforma de abril de 2023 se estaciona de los dos lados en las calles; en las avenidas, solo de noche y los fines de semana.',
-  ahora: 'Junta la regla del cordón con el horario del medido (lunes a viernes de 8 a 20, sábados de 8 a 13). Usa la hora de Buenos Aires y no conoce los feriados.',
+  ahora: 'Junta la regla del cordón con el horario del medido (lunes a viernes de 8 a 20, sábados de 8 a 13). Usa la hora de Buenos Aires y toma los feriados nacionales como domingo. Los puentes turísticos cuentan como día hábil.',
   medido: 'Tramos donde se paga con la app de Blinkay o en el parquímetro. La regla del cordón sigue valiendo: un tramo medido puede estar prohibido de un lado.',
 };
 
@@ -292,12 +297,32 @@ function decode(j) {
 const DOW = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 const DAYS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 function baNow() {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Argentina/Buenos_Aires', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
-    .formatToParts(new Date());
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Argentina/Buenos_Aires', weekday: 'short',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date());
   const get = t => (parts.find(p => p.type === t) || {}).value || '';
-  return { dow: DOW[get('weekday')], h: parseInt(get('hour'), 10) % 24, m: get('minute') };
+  return { dow: DOW[get('weekday')], h: parseInt(get('hour'), 10) % 24, m: get('minute'),
+    y: +get('year'), mo: +get('month'), d: +get('day') };
 }
 let now = baNow();
+// national holidays (inamovibles and trasladables). Tourist "puente" days are left out: they are
+// non-working days, not holidays, so we keep showing metered parking as paid on them.
+const HOLIDAYS = new Set([
+  '2026-01-01', '2026-02-16', '2026-02-17', '2026-03-24', '2026-04-02', '2026-04-03', '2026-05-01', '2026-05-25',
+  '2026-06-15', '2026-06-20', '2026-07-09', '2026-08-17', '2026-10-12', '2026-11-09', '2026-11-23', '2026-12-08', '2026-12-25',
+  '2027-01-01', '2027-02-08', '2027-02-09', '2027-03-24', '2027-03-26', '2027-04-02', '2027-05-01', '2027-05-25',
+  '2027-06-17', '2027-06-20', '2027-07-09', '2027-08-17', '2027-10-12', '2027-11-20', '2027-12-08', '2027-12-25',
+]);
+const dateIn = day => new Date(Date.UTC(now.y, now.mo - 1, now.d + day)).toISOString().slice(0, 10);
+const holidayIn = day => HOLIDAYS.has(dateIn(day));
+// a holiday follows the Sunday rules: no hours ban, no metered charge
+const effDow = (dow, day) => holidayIn(day) ? 0 : dow;
+// keep the list current: the government moves trasladables by decree
+for (const y of [now.y, now.y + 1])
+  fetch(`https://api.argentinadatos.com/v1/feriados/${y}`).then(r => r.ok ? r.json() : []).then(list => {
+    let added = false;
+    for (const f of list) if (f.tipo !== 'puente' && !HOLIDAYS.has(f.fecha)) { HOLIDAYS.add(f.fecha); added = true; }
+    if (added && D) { rebuild(); if (selected >= 0) showCard(selected); if (me) renderNear(); }
+  }).catch(() => {});
 // state of kerb i on day dow (0 = Sunday) during hour h: F free, M metered (pay), N no parking
 function stateAt(i, dow, h) {
   const r = D.rc[i];
@@ -307,13 +332,13 @@ function stateAt(i, dow, h) {
   if (D.tc[i] !== 'N' && ((wk && h >= 8 && h < 20) || (dow === 6 && h >= 8 && h < 13))) return 'M';
   return 'F';
 }
-function stateNow(i) { return stateAt(i, now.dow, now.h); }
+function stateNow(i) { return stateAt(i, effDow(now.dow, 0), now.h); }
 // when the current state ends: "hasta las 21", "hasta mañana a las 8", "a toda hora"
 function until(i) {
   const s0 = stateNow(i);
   for (let step = 1; step <= 168; step++) {
     const hh = now.h + step, day = Math.floor(hh / 24), h = hh % 24, dow = (now.dow + day) % 7;
-    if (stateAt(i, dow, h) === s0) continue;
+    if (stateAt(i, effDow(dow, day), h) === s0) continue;
     if (day === 0) return `hasta las ${h}`;
     if (day === 1) return `hasta mañana a las ${h}`;
     return `hasta el ${DAYS[dow]} a las ${h}`;
@@ -357,7 +382,7 @@ function renderLegend() {
   }
   document.getElementById('hint').textContent = HINTS[mode];
   const clock = document.getElementById('clock'); clock.hidden = mode !== 'ahora';
-  clock.textContent = `${DAYS[now.dow]} ${String(now.h).padStart(2, '0')}:${now.m} en Buenos Aires`;
+  clock.textContent = `${DAYS[now.dow]} ${String(now.h).padStart(2, '0')}:${now.m} en Buenos Aires${holidayIn(0) ? ' · feriado' : ''}`;
 }
 
 function resize() {
@@ -415,6 +440,14 @@ function draw() {
     ctx.strokeStyle = colors[it ? it.c : '--fg']; ctx.lineWidth = lw + 1.5; ctx.stroke();
   }
   if (view.k > 0.9 && !(basemap && basemapOk)) drawLabels();
+  if (route && route.i === selected) {
+    const pts = route.pts;
+    ctx.beginPath(); ctx.moveTo(pts[0] * view.k + view.tx, pts[1] * view.k + view.ty);
+    for (let q = 2; q < pts.length; q += 2) ctx.lineTo(pts[q] * view.k + view.tx, pts[q + 1] * view.k + view.ty);
+    ctx.lineJoin = ctx.lineCap = 'round';
+    ctx.lineWidth = 8; ctx.strokeStyle = '#fff'; ctx.globalAlpha = 0.85; ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.lineWidth = 5; ctx.strokeStyle = colors['--accent']; ctx.stroke();
+  }
   if (me) {
     const sx = me.x * view.k + view.tx, sy = me.y * view.k + view.ty;
     ctx.beginPath(); ctx.arc(sx, sy, Math.max(me.acc * view.k, 9), 0, Math.PI * 2);
@@ -552,6 +585,7 @@ function showCard(i) {
   document.getElementById('cDot').style.background = `var(${it.c})`;
   const t = D.tariffs[D.tar[i]];
   document.getElementById('cTar').textContent = t ? `Estacionamiento medido: ${sentence(t).replace(/ - /g, ' · ')}` : 'Sin estacionamiento medido';
+  if (!routeBusy) document.getElementById('cRouteTxt').textContent = route && route.i === i ? route.txt : '';
 }
 
 // interaction
@@ -669,11 +703,51 @@ function renderNear() {
     li.appendChild(b); nearUl.appendChild(li);
   }
 }
+// driving route from you to the start of the selected block, from the public OSRM server (OpenStreetMap data)
+let route = null, routeBusy = false, pendingRoute = -1, routeAt = 0;
+const routeTxt = () => document.getElementById('cRouteTxt');
+const toLonLat = (x, y) => [x / KX + LON0, LAT0 - y / KY];
+async function requestRoute(i, silent) {
+  if (!me) { pendingRoute = i; routeTxt().textContent = 'Buscando tu ubicación…'; startLocate(true); return; }
+  const o = (D.off[i] + Math.floor(D.len[i] / 2)) * 2;
+  const [lon0, lat0] = toLonLat(me.x, me.y), [lon1, lat1] = toLonLat(D.xy[o], D.xy[o + 1]);
+  routeBusy = true; routeAt = Date.now();
+  if (!silent) routeTxt().textContent = 'Calculando el camino…';
+  try {
+    const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${lon0.toFixed(6)},${lat0.toFixed(6)};${lon1.toFixed(6)},${lat1.toFixed(6)}?overview=full&geometries=geojson`);
+    const j = await r.json();
+    if (j.code !== 'Ok' || !j.routes.length) throw new Error(j.code);
+    const c = j.routes[0].geometry.coordinates, pts = [];
+    for (const [lon, lat] of c) pts.push((lon - LON0) * KX, -(lat - LAT0) * KY);
+    // cut where the route first reaches the block: that is its start in the direction of traffic
+    const endD = distTo(i, pts[pts.length - 2], pts[pts.length - 1]) + 6;
+    let cut = pts.length, full = 0, kept = 0;
+    for (let q = 2; q < pts.length; q += 2) {
+      const seg = Math.hypot(pts[q] - pts[q - 2], pts[q + 1] - pts[q - 1]); full += seg;
+      if (cut === pts.length) { kept += seg; if (distTo(i, pts[q], pts[q + 1]) <= endD) cut = q + 2; }
+    }
+    const share = full ? kept / full : 1, dist = j.routes[0].distance * share, min = Math.max(1, Math.round(j.routes[0].duration * share / 60));
+    const km = dist >= 1000 ? `${(dist / 1000).toFixed(1).replace('.', ',')} km` : `${Math.round(dist / 10) * 10} m`;
+    route = { i, pts: pts.slice(0, cut), txt: `Unos ${min} min en auto · ${km}. La línea azul termina donde empieza la cuadra.` };
+    if (!silent) {
+      let x0 = me.x, y0 = me.y, x1 = me.x, y1 = me.y;
+      for (let q = 0; q < route.pts.length; q += 2) { x0 = Math.min(x0, route.pts[q]); x1 = Math.max(x1, route.pts[q]); y0 = Math.min(y0, route.pts[q + 1]); y1 = Math.max(y1, route.pts[q + 1]); }
+      fit(x0, y0, x1, y1, 50);
+    }
+    routeTxt().textContent = selected === i ? route.txt : '';
+  } catch (e) {
+    if (!silent) routeTxt().textContent = 'No pude calcular el camino. Probá de nuevo en un rato.';
+  } finally { routeBusy = false; dirty = true; }
+}
+document.getElementById('cRoute').onclick = () => { if (selected >= 0) requestRoute(selected); };
+
 function centerOnMe() { if (me) fit(me.x - 180, me.y - 180, me.x + 180, me.y + 180, 20); }
-function startLocate() {
-  document.getElementById('nearSec').hidden = false;
-  if (mode !== 'ahora') setMode('ahora');
-  if (me) { centerOnMe(); renderNear(); return; }
+function startLocate(forRoute) {
+  if (!forRoute) {
+    document.getElementById('nearSec').hidden = false;
+    if (mode !== 'ahora') setMode('ahora');
+    if (me) { centerOnMe(); renderNear(); return; }
+  }
   if (!('geolocation' in navigator)) { locMsg.textContent = 'Este navegador no da la ubicación.'; return; }
   locMsg.textContent = 'Buscando tu ubicación…';
   if (watchId !== null) return;
@@ -681,18 +755,23 @@ function startLocate() {
     const [x, y] = toWorld(p.coords.longitude, p.coords.latitude);
     const moved = !me || Math.hypot(x - me.x, y - me.y) > 25;
     me = { x, y, acc: p.coords.accuracy || 30 }; dirty = true;
+    if (pendingRoute >= 0) { const i = pendingRoute; pendingRoute = -1; centered = true; requestRoute(i); }
     if (!centered) { centered = true; centerOnMe(); }
     if (moved) renderNear();
+    // follow the driver: recompute the route after 80 m, at most every 20 s
+    if (route && route.i === selected && !routeBusy && Date.now() - routeAt > 20000 &&
+        Math.hypot(x - route.pts[0], y - route.pts[1]) > 80) requestRoute(route.i, true);
   }, err => {
     if (watchId !== null) navigator.geolocation.clearWatch(watchId);
     watchId = null;
+    if (pendingRoute >= 0) { pendingRoute = -1; routeTxt().textContent = 'Necesito tu ubicación para armar el camino.'; }
     locMsg.textContent = err.code === 1
       ? 'El navegador no me dio permiso para ver tu ubicación. Activalo en la configuración del sitio y volvé a tocar el botón.'
       : 'No pude obtener tu ubicación. Probá de nuevo.';
   }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 });
 }
-document.getElementById('locate').onclick = startLocate;
-document.getElementById('zme').onclick = startLocate;
+document.getElementById('locate').onclick = () => startLocate();
+document.getElementById('zme').onclick = () => startLocate();
 
 const tp = document.getElementById('togglePanel');
 tp.onclick = () => { const p = document.getElementById('panel'); const c = p.classList.toggle('collapsed'); tp.textContent = c ? 'Mostrar' : 'Ocultar'; tp.setAttribute('aria-expanded', String(!c)); };
