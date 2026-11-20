@@ -170,6 +170,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     <div class="rule"><i id="cDot"></i><span id="cRule"></span></div>
     <div class="tar" id="cTar"></div>
     <button class="route" id="cRoute">Cómo llegar en auto</button>
+    <button class="route" id="cShare">Compartir</button>
     <p class="locmsg" id="cRouteTxt"></p>
     <div class="hunt" id="hunt" hidden>
       <p id="huntTxt"></p>
@@ -579,8 +580,36 @@ function pick(sx, sy) {
     }
   return best;
 }
+// the selected block lives in the URL (#c=<street>:<from number>:<d|i>), so a link opens the map on it
+const blockHash = i => `#c=${encodeURIComponent(titleCase(D.streets[D.st[i]])).replace(/%20/g, '_')}:${D.ade[i]}:${D.side[i] === 0 ? 'd' : 'i'}`;
+function syncHash(i) {
+  const h = i < 0 ? '' : blockHash(i);
+  if (location.hash !== h) history.replaceState(null, '', h || location.pathname + location.search);
+}
+function blockFromHash() {
+  const m = /^#c=([^:]+):(\d+):([di])$/.exec(location.hash);
+  if (!m) return -1;
+  const name = norm(decodeURIComponent(m[1].replace(/_/g, '%20'))), ade = +m[2], side = m[3] === 'd' ? 0 : 1;
+  const st = D.streets.findIndex(s => norm(s) === name);
+  if (st < 0) return -1;
+  let any = -1;
+  for (const i of D.byStreet.get(st) || []) {
+    if (D.ade[i] !== ade) continue;
+    if (D.side[i] === side) return i;
+    if (any < 0) any = i;   // the data may have changed sides since the link was made
+  }
+  return any;
+}
+function openFromHash() {
+  const i = blockFromHash(); if (i < 0) return false;
+  if (hunt) huntEnd();
+  selected = i; showCard(i); dirty = true;
+  fit(D.bb[i*4] - 150, D.bb[i*4+1] - 150, D.bb[i*4+2] + 150, D.bb[i*4+3] + 150, 20);
+  return true;
+}
 function showCard(i) {
   const card = document.getElementById('card');
+  syncHash(i);
   if (i < 0) { card.hidden = true; return; }
   card.hidden = false;
   document.getElementById('cStreet').textContent = titleCase(D.streets[D.st[i]]);
@@ -831,6 +860,15 @@ document.getElementById('zme').onclick = () => startLocate();
 const tp = document.getElementById('togglePanel');
 tp.onclick = () => { const p = document.getElementById('panel'); const c = p.classList.toggle('collapsed'); tp.textContent = c ? 'Mostrar' : 'Ocultar'; tp.setAttribute('aria-expanded', String(!c)); };
 document.getElementById('cardClose').onclick = () => { if (hunt) huntEnd(); selected = -1; showCard(-1); renderNear(); dirty = true; };
+document.getElementById('cShare').onclick = async () => {
+  if (selected < 0) return;
+  const i = selected, url = location.origin + location.pathname + blockHash(i);
+  const title = `${titleCase(D.streets[D.st[i]])} ${D.ade[i]}–${D.aha[i]}, lado ${D.side[i] === 0 ? 'derecho' : 'izquierdo'}`;
+  if (navigator.share) { try { await navigator.share({ title, text: title, url }); } catch (e) {} return; }
+  try { await navigator.clipboard.writeText(url); routeTxt().textContent = 'Link copiado.'; }
+  catch (e) { prompt('Copiá el link:', url); }
+};
+window.addEventListener('hashchange', () => { if (D) openFromHash(); });
 
 const q = document.getElementById('q'), qClear = document.getElementById('qClear');
 function norm(s) { return (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().trim(); }
@@ -870,7 +908,8 @@ fetch('kerbs.json').then(r => { if (!r.ok) throw new Error(r.status); return r.j
   const opts = [...new Set(D.streets.map(titleCase))].sort((a, b) => a.localeCompare(b, 'es'));
   dl.innerHTML = opts.map(s => `<option value="${s.replace(/"/g, '&quot;')}"></option>`).join('');
   document.getElementById('loading').hidden = true;
-  rebuild(); fit(...D.ext, 24);
+  rebuild();
+  if (!openFromHash()) fit(...D.ext, 24);
 }).catch(err => { document.getElementById('loading').textContent = 'No se pudieron cargar los datos del mapa (' + err.message + ').'; });
 })();
 </script>
