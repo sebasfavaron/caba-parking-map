@@ -49,9 +49,22 @@ h1 { margin: 0; font-family: var(--display); font-weight: 700; font-size: 26px; 
 .tabs button[aria-pressed="true"] { background: var(--panel); color: var(--fg); box-shadow: 0 1px 3px rgb(0 0 0 / .15); }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.when { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.when select { font: 500 13px var(--body); color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
-.when .now { font-family: var(--mono); font-size: 12px; color: var(--soft); }
+.clock { font-family: var(--mono); font-size: 12px; color: var(--soft); }
+.locate { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; font: 600 15px var(--body); color: #fff;
+  background: var(--accent); border: 0; border-radius: 8px; padding: 11px 12px; cursor: pointer; margin-top: 10px; }
+.locate svg { width: 18px; height: 18px; }
+.locmsg { margin: 0; font-size: 13px; color: var(--soft); line-height: 1.4; }
+.locmsg:empty { display: none; }
+.near { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.near button { width: 100%; display: grid; grid-template-columns: 10px 1fr auto; gap: 10px; align-items: center; text-align: left;
+  background: transparent; border: 0; padding: 8px 4px; border-radius: 6px; color: var(--fg); cursor: pointer; font: inherit; }
+.near button:hover, .near button[aria-current="true"] { background: var(--bg); }
+.near i { width: 10px; height: 10px; border-radius: 50%; }
+.near .nm { font-weight: 600; line-height: 1.25; }
+.near .st { font-size: 12.5px; color: var(--soft); line-height: 1.3; }
+.near .d { font-family: var(--mono); font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.card .now { font-weight: 600; line-height: 1.35; display: flex; gap: 8px; align-items: flex-start; }
+.card .now i { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; margin-top: 4px; }
 
 .legend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .legend button { width: 100%; display: grid; grid-template-columns: 22px 1fr auto; gap: 10px; align-items: center; text-align: left;
@@ -120,6 +133,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   <button id="zin" aria-label="Acercar">+</button>
   <button id="zout" aria-label="Alejar">−</button>
   <button id="zhome" class="home" aria-label="Ver toda la ciudad">⤢</button>
+  <button id="zme" aria-label="Ir a mi ubicación" title="Mi ubicación"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
   <button id="zbase" aria-pressed="true" aria-label="Mapa de fondo" title="Mapa de fondo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3 2 8l10 5 10-5-10-5Z"/><path d="m2 13 10 5 10-5"/></svg></button>
 </div>
 <div class="credit" id="credit" hidden>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></div>
@@ -131,30 +145,31 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
       <button class="btn toggle-panel" id="togglePanel" aria-expanded="true">Ocultar</button>
     </div>
     <p class="sub">Cada línea es un cordón, de cada lado de la calle, con la regla que fija la Ciudad.</p>
+    <button class="locate" id="locate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>Dónde estaciono cerca mío</span></button>
+  </div>
+
+  <div class="sec" id="nearSec" hidden>
+    <span class="label">Cerca tuyo, ahora</span>
+    <p class="locmsg" id="locMsg"></p>
+    <ul class="near" id="near"></ul>
   </div>
 
   <div class="sec card" id="card" hidden>
     <div class="row"><span class="label">Cordón elegido</span><button class="x" id="cardClose" aria-label="Cerrar">×</button></div>
     <div class="street" id="cStreet"></div>
     <div class="meta" id="cMeta"></div>
+    <div class="now"><i id="cNowDot"></i><span id="cNow"></span></div>
     <div class="rule"><i id="cDot"></i><span id="cRule"></span></div>
     <div class="tar" id="cTar"></div>
   </div>
 
   <div class="sec">
     <div class="tabs" role="group" aria-label="Qué muestra el mapa">
-      <button id="m-regla" aria-pressed="true">Regla</button>
-      <button id="m-hora" aria-pressed="false">Según la hora</button>
+      <button id="m-ahora" aria-pressed="true">Ahora</button>
+      <button id="m-regla" aria-pressed="false">Regla</button>
       <button id="m-medido" aria-pressed="false">Medido</button>
     </div>
-    <div class="when" id="when" hidden>
-      <select id="whenSel" aria-label="Momento">
-        <option value="now">Ahora</option>
-        <option value="day">Día hábil, de 7 a 21</option>
-        <option value="night">Noche o fin de semana</option>
-      </select>
-      <span class="now" id="nowTxt"></span>
-    </div>
+    <div class="clock" id="clock" hidden></div>
     <ul class="legend" id="legend"></ul>
     <p class="hint" id="hint"></p>
   </div>
@@ -184,8 +199,8 @@ const ctx = canvas.getContext('2d');
 let W = 0, H = 0, DPR = 1;
 let view = { k: 0.04, tx: 0, ty: 0 };
 let D = null;          // decoded data
-let mode = 'regla';
-const hidden = { regla: new Set(), hora: new Set(), medido: new Set() };
+let mode = 'ahora';
+const hidden = { ahora: new Set(), regla: new Set(), medido: new Set() };
 let buckets = {};      // key -> Int32Array of segment ids
 let counts = {};
 let selected = -1;
@@ -201,9 +216,10 @@ const MODES = {
     { k: 'X', label: 'Prohibido estacionar, 24 h', c: '--no' },
     { k: 'D', label: 'Prohibido estacionar y detenerse, 24 h', c: '--stop' },
   ],
-  hora: [
-    { k: 'Y', label: 'Se puede estacionar', c: '--ok' },
-    { k: 'N', label: 'No se puede', c: '--no' },
+  ahora: [
+    { k: 'F', label: 'Gratis ahora', c: '--ok' },
+    { k: 'M', label: 'Se paga ahora, con Blinkay', c: '--prog' },
+    { k: 'N', label: 'Prohibido ahora', c: '--no' },
   ],
   medido: [
     { k: 'N', label: 'Sin estacionamiento medido', c: '--muted' },
@@ -213,7 +229,7 @@ const MODES = {
 };
 const HINTS = {
   regla: 'Desde la reforma de abril de 2023 se estaciona de los dos lados en las calles; en las avenidas, solo de noche y los fines de semana.',
-  hora: 'Calculado con la hora de Buenos Aires. No tiene en cuenta los feriados.',
+  ahora: 'Junta la regla del cordón con el horario del medido (lunes a viernes de 8 a 20, sábados de 8 a 13). Usa la hora de Buenos Aires y no conoce los feriados.',
   medido: 'Tramos donde se paga con la app de Blinkay o en el parquímetro. La regla del cordón sigue valiendo: un tramo medido puede estar prohibido de un lado.',
 };
 
@@ -273,28 +289,42 @@ function decode(j) {
     streets: j.streets, types: j.types, rules: j.rules, tariffs: j.tariffs };
 }
 
-function baTime() {
-  const parts = new Intl.DateTimeFormat('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', weekday: 'long', hour: '2-digit', minute: '2-digit', hour12: false })
+const DOW = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+const DAYS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+function baNow() {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Argentina/Buenos_Aires', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
     .formatToParts(new Date());
   const get = t => (parts.find(p => p.type === t) || {}).value || '';
-  const wd = get('weekday'), h = parseInt(get('hour'), 10) % 24, m = get('minute');
-  const weekend = /s[áa]bado|domingo/i.test(wd);
-  return { wd, h, m, weekend };
+  return { dow: DOW[get('weekday')], h: parseInt(get('hour'), 10) % 24, m: get('minute') };
 }
-function hoursBanActive() {
-  const sel = document.getElementById('whenSel').value;
-  if (sel === 'day') return true;
-  if (sel === 'night') return false;
-  const t = baTime();
-  return !t.weekend && t.h >= 7 && t.h < 21;
+let now = baNow();
+// state of kerb i on day dow (0 = Sunday) during hour h: F free, M metered (pay), N no parking
+function stateAt(i, dow, h) {
+  const r = D.rc[i];
+  if (r === 'X' || r === 'D') return 'N';
+  const wk = dow >= 1 && dow <= 5;
+  if (r === 'H' && wk && h >= 7 && h < 21) return 'N';
+  if (D.tc[i] !== 'N' && ((wk && h >= 8 && h < 20) || (dow === 6 && h >= 8 && h < 13))) return 'M';
+  return 'F';
 }
+function stateNow(i) { return stateAt(i, now.dow, now.h); }
+// when the current state ends: "hasta las 21", "hasta mañana a las 8", "a toda hora"
+function until(i) {
+  const s0 = stateNow(i);
+  for (let step = 1; step <= 168; step++) {
+    const hh = now.h + step, day = Math.floor(hh / 24), h = hh % 24, dow = (now.dow + day) % 7;
+    if (stateAt(i, dow, h) === s0) continue;
+    if (day === 0) return `hasta las ${h}`;
+    if (day === 1) return `hasta mañana a las ${h}`;
+    return `hasta el ${DAYS[dow]} a las ${h}`;
+  }
+  return 'a toda hora';
+}
+const NOW_WORD = { F: 'Gratis', M: 'Se paga con Blinkay', N: 'Prohibido' };
 function catOf(i) {
   if (mode === 'regla') return D.rc[i];
   if (mode === 'medido') return D.tc[i];
-  const r = D.rc[i];
-  if (r === 'P' || r === 'A') return 'Y';
-  if (r === 'H') return hoursBanActive() ? 'N' : 'Y';
-  return 'N';
+  return stateNow(i);
 }
 function rebuild() {
   const tmp = {};
@@ -326,12 +356,8 @@ function renderLegend() {
     li.appendChild(b); ul.appendChild(li);
   }
   document.getElementById('hint').textContent = HINTS[mode];
-  const when = document.getElementById('when'); when.hidden = mode !== 'hora';
-  if (mode === 'hora') {
-    const t = baTime();
-    document.getElementById('nowTxt').textContent = document.getElementById('whenSel').value === 'now'
-      ? `${t.wd} ${String(t.h).padStart(2,'0')}:${t.m} en Buenos Aires` : '';
-  }
+  const clock = document.getElementById('clock'); clock.hidden = mode !== 'ahora';
+  clock.textContent = `${DAYS[now.dow]} ${String(now.h).padStart(2, '0')}:${now.m} en Buenos Aires`;
 }
 
 function resize() {
@@ -389,6 +415,13 @@ function draw() {
     ctx.strokeStyle = colors[it ? it.c : '--fg']; ctx.lineWidth = lw + 1.5; ctx.stroke();
   }
   if (view.k > 0.9 && !(basemap && basemapOk)) drawLabels();
+  if (me) {
+    const sx = me.x * view.k + view.tx, sy = me.y * view.k + view.ty;
+    ctx.beginPath(); ctx.arc(sx, sy, Math.max(me.acc * view.k, 9), 0, Math.PI * 2);
+    ctx.fillStyle = colors['--accent']; ctx.globalAlpha = 0.14; ctx.fill(); ctx.globalAlpha = 1;
+    ctx.beginPath(); ctx.arc(sx, sy, 7, 0, Math.PI * 2);
+    ctx.fillStyle = colors['--accent']; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = '#fff'; ctx.stroke();
+  }
 }
 
 // OpenStreetMap basemap: raster tiles placed by their corners in our projection, washed out under the kerbs
@@ -511,6 +544,9 @@ function showCard(i) {
   if (D.ade[i] > 0 || D.aha[i] > 0) parts.push(`altura ${D.ade[i]}–${D.aha[i]}`);
   parts.push(`lado ${D.side[i] === 0 ? 'derecho' : 'izquierdo'}`);
   document.getElementById('cMeta').textContent = parts.join(' · ');
+  const sn = stateNow(i);
+  document.getElementById('cNow').textContent = `Ahora: ${NOW_WORD[sn][0].toLowerCase() + NOW_WORD[sn].slice(1)} ${until(i)}`;
+  document.getElementById('cNowDot').style.background = `var(${MODES.ahora.find(m => m.k === sn).c})`;
   document.getElementById('cRule').textContent = sentence(D.rules[D.rul[i]]);
   const rc = D.rc[i]; const it = MODES.regla.find(m => m.k === rc);
   document.getElementById('cDot').style.background = `var(${it.c})`;
@@ -559,19 +595,108 @@ document.getElementById('zbase').onclick = () => {
 };
 syncBase();
 
-for (const m of ['regla', 'hora', 'medido']) {
-  document.getElementById('m-' + m).onclick = () => {
-    mode = m;
-    for (const x of ['regla', 'hora', 'medido']) document.getElementById('m-' + x).setAttribute('aria-pressed', String(x === m));
-    if (D) rebuild();
-  };
+function setMode(m) {
+  mode = m;
+  for (const x of ['ahora', 'regla', 'medido']) document.getElementById('m-' + x).setAttribute('aria-pressed', String(x === m));
+  if (D) rebuild();
 }
-document.getElementById('whenSel').onchange = () => { if (D) rebuild(); };
-setInterval(() => { if (D && mode === 'hora' && document.getElementById('whenSel').value === 'now') rebuild(); }, 60000);
+for (const m of ['ahora', 'regla', 'medido']) document.getElementById('m-' + m).onclick = () => setMode(m);
+setInterval(() => {
+  const n = baNow(), changed = n.h !== now.h || n.dow !== now.dow; now = n;
+  if (!D) return;
+  if (changed) { if (mode === 'ahora') rebuild(); if (me) renderNear(); }
+  else renderLegend();
+  if (selected >= 0) showCard(selected);
+}, 30000);
+
+// live location: a dot on the map and the closest kerbs where you can park right now
+let me = null, watchId = null, centered = false;
+const locMsg = document.getElementById('locMsg'), nearUl = document.getElementById('near');
+function toWorld(lon, lat) { return [(lon - LON0) * KX, -(lat - LAT0) * KY]; }
+function distTo(i, wx, wy) {
+  const o = D.off[i] * 2, n = D.len[i], xy = D.xy; let bd = 1e9;
+  for (let q = 0; q < n - 1; q++) {
+    const x1 = xy[o+q*2], y1 = xy[o+q*2+1], dx = xy[o+q*2+2] - x1, dy = xy[o+q*2+3] - y1, l2 = dx*dx + dy*dy;
+    let t = l2 ? ((wx - x1) * dx + (wy - y1) * dy) / l2 : 0; t = Math.max(0, Math.min(1, t));
+    bd = Math.min(bd, Math.hypot(wx - (x1 + t*dx), wy - (y1 + t*dy)));
+  }
+  return bd;
+}
+function nearest(wx, wy, R) {
+  const C = D.CELL, best = new Map();
+  for (let cx = Math.floor((wx - R) / C); cx <= Math.floor((wx + R) / C); cx++)
+    for (let cy = Math.floor((wy - R) / C); cy <= Math.floor((wy + R) / C); cy++) {
+      const a = D.grid.get(cx * 100000 + cy); if (!a) continue;
+      for (const i of a) {
+        if (/Sendero|Peatonal/.test(D.types[D.typ[i]] || '')) continue;
+        const s = stateNow(i); if (s === 'N') continue;
+        const d = distTo(i, wx, wy); if (d > R) continue;
+        const key = D.st[i] + ':' + D.ade[i];          // both kerbs of one block count once
+        const cur = best.get(key);
+        if (!cur || d < cur.d) best.set(key, { i, d, s });
+      }
+    }
+  // free beats paid unless the paid one is 60 m closer
+  return [...best.values()].sort((a, b) => (a.d + (a.s === 'M' ? 60 : 0)) - (b.d + (b.s === 'M' ? 60 : 0)));
+}
+function blockName(i) {
+  const name = titleCase(D.streets[D.st[i]]);
+  return D.ade[i] > 0 ? `${name} ${Math.floor(D.ade[i] / 100) * 100}` : name;
+}
+function renderNear() {
+  if (!me || !D) return;
+  const [x0, y0, x1, y1] = D.ext;
+  if (me.x < x0 - 500 || me.x > x1 + 500 || me.y < y0 - 500 || me.y > y1 + 500) {
+    locMsg.textContent = 'Estás fuera de la Ciudad: el mapa solo tiene las calles de CABA.'; nearUl.innerHTML = ''; return;
+  }
+  let list = nearest(me.x, me.y, 300); if (list.length < 5) list = nearest(me.x, me.y, 800);
+  list = list.slice(0, 5);
+  locMsg.textContent = list.length ? '' : 'No encontré lugares a menos de 800 m.';
+  nearUl.innerHTML = '';
+  for (const { i, d, s } of list) {
+    const li = document.createElement('li'), b = document.createElement('button');
+    b.innerHTML = '<i></i><span><div class="nm"></div><div class="st"></div></span><span class="d"></span>';
+    b.querySelector('i').style.background = `var(${MODES.ahora.find(m => m.k === s).c})`;
+    b.querySelector('.nm').textContent = blockName(i);
+    b.querySelector('.st').textContent = `${NOW_WORD[s]} ${until(i)}`;
+    b.querySelector('.d').textContent = `${Math.round(d / 10) * 10} m`;
+    if (i === selected) b.setAttribute('aria-current', 'true');
+    b.onclick = () => {
+      selected = i; showCard(i); renderNear(); dirty = true;
+      const bx = D.bb;
+      fit(Math.min(bx[i*4], me.x), Math.min(bx[i*4+1], me.y), Math.max(bx[i*4+2], me.x), Math.max(bx[i*4+3], me.y), 60);
+    };
+    li.appendChild(b); nearUl.appendChild(li);
+  }
+}
+function centerOnMe() { if (me) fit(me.x - 180, me.y - 180, me.x + 180, me.y + 180, 20); }
+function startLocate() {
+  document.getElementById('nearSec').hidden = false;
+  if (mode !== 'ahora') setMode('ahora');
+  if (me) { centerOnMe(); renderNear(); return; }
+  if (!('geolocation' in navigator)) { locMsg.textContent = 'Este navegador no da la ubicación.'; return; }
+  locMsg.textContent = 'Buscando tu ubicación…';
+  if (watchId !== null) return;
+  watchId = navigator.geolocation.watchPosition(p => {
+    const [x, y] = toWorld(p.coords.longitude, p.coords.latitude);
+    const moved = !me || Math.hypot(x - me.x, y - me.y) > 25;
+    me = { x, y, acc: p.coords.accuracy || 30 }; dirty = true;
+    if (!centered) { centered = true; centerOnMe(); }
+    if (moved) renderNear();
+  }, err => {
+    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+    locMsg.textContent = err.code === 1
+      ? 'El navegador no me dio permiso para ver tu ubicación. Activalo en la configuración del sitio y volvé a tocar el botón.'
+      : 'No pude obtener tu ubicación. Probá de nuevo.';
+  }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 });
+}
+document.getElementById('locate').onclick = startLocate;
+document.getElementById('zme').onclick = startLocate;
 
 const tp = document.getElementById('togglePanel');
 tp.onclick = () => { const p = document.getElementById('panel'); const c = p.classList.toggle('collapsed'); tp.textContent = c ? 'Mostrar' : 'Ocultar'; tp.setAttribute('aria-expanded', String(!c)); };
-document.getElementById('cardClose').onclick = () => { selected = -1; showCard(-1); dirty = true; };
+document.getElementById('cardClose').onclick = () => { selected = -1; showCard(-1); renderNear(); dirty = true; };
 
 const q = document.getElementById('q'), qClear = document.getElementById('qClear');
 function norm(s) { return (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().trim(); }
