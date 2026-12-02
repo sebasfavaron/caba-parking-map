@@ -102,6 +102,14 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .legend button[aria-pressed="false"] { color: var(--soft); }
 .legend button[aria-pressed="false"] .sw { opacity: .25; }
 .legend button[aria-pressed="false"] .txt { text-decoration: line-through; }
+.legend .ico { width: 12px; height: 12px; justify-self: center; box-sizing: border-box; }
+.legend .ico.cam { border-radius: 50%; background: var(--stop); border: 3px solid var(--panel); outline: 1.5px solid var(--stop); }
+.legend .ico.bay { border-radius: 2px; background: var(--hours); }
+.legend button[aria-pressed="false"] .ico { opacity: .25; }
+.legend .old { color: var(--soft); font-size: 12px; }
+.layers { margin-top: 2px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.card .extra { color: var(--soft); line-height: 1.35; }
+.card .extra:empty { display: none; }
 .hint { margin: 0; font-size: 12.5px; color: var(--soft); line-height: 1.4; }
 
 .search { display: flex; gap: 6px; }
@@ -205,6 +213,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     <div class="now"><i id="cNowDot"></i><span id="cNow"></span></div>
     <div class="rule"><i id="cDot"></i><span id="cRule"></span></div>
     <div class="tar" id="cTar"></div>
+    <div class="extra" id="cExtra"></div>
     <button class="route" id="cRoute">Cómo llegar en auto</button>
     <button class="route" id="cShare">Compartir</button>
     <button class="route" id="cPark">Estacioné acá</button>
@@ -228,6 +237,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
       <div class="row"><span class="at" id="hoursAt"></span><button class="route" id="hoursNow" hidden>Volver a ahora</button></div>
     </div>
     <ul class="legend" id="legend"></ul>
+    <ul class="legend layers" id="layers" hidden></ul>
     <p class="hint" id="hint"></p>
   </div>
 
@@ -241,8 +251,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   </div>
 
   <div class="sec foot">
-    <div>Fuente: GeoServer del GCBA, capa <code>estacionamiento_normativa</code>, bajada el 20/11/2026. Es la capa que hoy usa el mapa de la Ciudad; la de BA Data es de 2020.
-    No muestra feriados, cortes, obras ni cajones de carga y descarga.
+    <div>Fuentes, todas del Gobierno de la Ciudad. Reglas del cordón: GeoServer, capa <code>estacionamiento_normativa</code>, bajada el 20/11/2026; es la que hoy usa el mapa de la Ciudad (la de BA Data es de 2020).
+    <span id="extraSrc">Cámaras de control y dársenas de carga y descarga: BA Data.</span>
+    Feriados: argentinadatos.com. No muestra cortes, obras, ferias ni eventos.
     <a href="https://geoserver.buenosaires.gob.ar/geoserver/ows?service=WFS&version=2.0.0&request=GetFeature&typeName=catalogo_og_130:estacionamiento_normativa&outputFormat=application/json&srsName=EPSG:4326" target="_blank" rel="noopener">Datos crudos (GeoJSON)</a></div>
   </div>
 </aside>
@@ -531,6 +542,7 @@ function draw() {
     const it = MODES[mode].find(m => m.k === catOf(selected));
     ctx.strokeStyle = colors[it ? it.c : '--fg']; ctx.lineWidth = lw + 1.5; ctx.stroke();
   }
+  drawExtras();
   if (view.k > 0.9 && !(basemap && basemapOk)) drawLabels();
   if (parked && parked.i >= 0) {
     const sx = parked.x * view.k + view.tx, sy = parked.y * view.k + view.ty;
@@ -555,6 +567,80 @@ function draw() {
     ctx.beginPath(); ctx.arc(sx, sy, 7, 0, Math.PI * 2);
     ctx.fillStyle = colors['--accent']; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = '#fff'; ctx.stroke();
   }
+}
+
+// traffic cameras and loading bays (BA Data). Both files are old, so their year is shown wherever they appear
+let X = null;
+const layerOn = { cam: true, bay: true };
+try { const v = JSON.parse(localStorage.getItem('layers') || 'null'); if (v) Object.assign(layerOn, v); } catch (e) {}
+const CAM_WORD = ['analítica de video', 'control de velocidad', 'control de camiones'];
+const yearOf = d => d.slice(0, 4);
+function loadExtras() {
+  fetch('extras.json').then(r => r.ok ? r.json() : null).then(j => {
+    if (!j) return;
+    const pt = r => { const [x, y] = toWorld(r[0], r[1]); return { x, y }; };
+    X = {
+      cams: j.cams.rows.map(r => ({ ...pt(r), t: r[2], a: r[3] })), camDate: j.cams.date, camPage: j.cams.page,
+      bays: j.bays.rows.map(r => ({ ...pt(r), a: r[2] })), bayDate: j.bays.date, bayPage: j.bays.page,
+    };
+    const d = t => t.split('-').reverse().join('/');
+    document.getElementById('extraSrc').innerHTML =
+      `Cámaras de control: <a href="${X.camPage}" target="_blank" rel="noopener">BA Data</a>, archivo del ${d(X.camDate)}. ` +
+      `Dársenas de carga y descarga: <a href="${X.bayPage}" target="_blank" rel="noopener">BA Data</a>, archivo del ${d(X.bayDate)}. ` +
+      'Puede haber cámaras y dársenas nuevas que no figuran, y otras que ya no están.';
+    renderLayers(); if (selected >= 0) showCard(selected); dirty = true;
+  }).catch(() => {});
+}
+function renderLayers() {
+  const ul = document.getElementById('layers');
+  if (!X) { ul.hidden = true; return; }
+  ul.hidden = false; ul.innerHTML = '';
+  const fmt = new Intl.NumberFormat('es-AR');
+  for (const [k, label, n, date] of [['cam', 'Cámaras de control', X.cams.length, X.camDate], ['bay', 'Dársenas de carga y descarga', X.bays.length, X.bayDate]]) {
+    const li = document.createElement('li'), b = document.createElement('button');
+    b.setAttribute('aria-pressed', String(layerOn[k]));
+    b.innerHTML = `<span class="ico ${k}"></span><span class="txt"></span><span class="n">${fmt.format(n)}</span>`;
+    b.querySelector('.txt').innerHTML = `${label} <span class="old">· dato de ${yearOf(date)}</span>`;
+    b.title = 'Mostrar u ocultar';
+    b.onclick = () => {
+      layerOn[k] = !layerOn[k];
+      try { localStorage.setItem('layers', JSON.stringify(layerOn)); } catch (e) {}
+      renderLayers(); dirty = true;
+    };
+    li.appendChild(b); ul.appendChild(li);
+  }
+}
+// small dots when far, icons when close: a purple lens for cameras, an amber square for loading bays
+function drawExtras() {
+  if (!X || view.k < 0.3) return;
+  const big = view.k >= 1.2, pad = 12;
+  const on = p => { const sx = p.x * view.k + view.tx, sy = p.y * view.k + view.ty; return sx > -pad && sy > -pad && sx < W + pad && sy < H + pad ? [sx, sy] : null; };
+  if (layerOn.bay) {
+    ctx.fillStyle = colors['--hours']; ctx.strokeStyle = colors['--bg']; ctx.lineWidth = 1.5;
+    const r = big ? 5 : 2.5;
+    for (const p of X.bays) { const q = on(p); if (!q) continue; ctx.beginPath(); ctx.rect(q[0] - r, q[1] - r, r * 2, r * 2); ctx.fill(); if (big) ctx.stroke(); }
+  }
+  if (layerOn.cam) {
+    for (const p of X.cams) {
+      const q = on(p); if (!q) continue;
+      ctx.beginPath(); ctx.arc(q[0], q[1], big ? 7 : 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = colors['--stop']; ctx.fill();
+      if (big) {
+        ctx.lineWidth = 1.5; ctx.strokeStyle = colors['--bg']; ctx.stroke();
+        ctx.beginPath(); ctx.arc(q[0], q[1], 2.8, 0, Math.PI * 2); ctx.fillStyle = colors['--bg']; ctx.fill();
+      }
+    }
+  }
+}
+// what is next to kerb i: a loading bay on it, a camera that watches it
+function extrasFor(i) {
+  if (!X) return '';
+  const near = (list, R) => { let best = null; for (const p of list) { const bb = D.bb; if (p.x < bb[i*4] - R || p.x > bb[i*4+2] + R || p.y < bb[i*4+1] - R || p.y > bb[i*4+3] + R) continue; const d = distTo(i, p.x, p.y); if (d <= R && (!best || d < best.d)) best = { p, d }; } return best; };
+  const out = [], bay = near(X.bays, 12), cam = near(X.cams, 60);
+  if (bay) out.push(`Dársena de carga y descarga en esta cuadra (${titleCase(bay.p.a)}): si estacionás ahí te lleva la grúa.`);
+  if (cam) out.push(`Cámara de control (${CAM_WORD[cam.p.t] || 'tránsito'}) a ${Math.round(cam.d)} m.`);
+  if (out.length) out.push(`Datos de ${yearOf(bay && cam ? (X.bayDate > X.camDate ? X.bayDate : X.camDate) : bay ? X.bayDate : X.camDate)}: pueden haber cambiado.`);
+  return out.join(' ');
 }
 
 // OpenStreetMap basemap: raster tiles placed by their corners in our projection, washed out under the kerbs
@@ -726,6 +812,7 @@ function showCard(i) {
   document.getElementById('cDot').style.background = `var(${it.c})`;
   const t = D.tariffs[D.tar[i]];
   document.getElementById('cTar').textContent = t ? `Estacionamiento medido: ${sentence(t).replace(/ - /g, ' · ')}` : 'Sin estacionamiento medido';
+  document.getElementById('cExtra').textContent = extrasFor(i);
   if (!routeBusy) document.getElementById('cRouteTxt').textContent = route && route.i === i ? route.txt : '';
   placeCard();
 }
@@ -1219,6 +1306,7 @@ fetch('kerbs.json').then(r => { if (!r.ok) throw new Error(r.status); return r.j
   document.getElementById('loading').hidden = true;
   rebuild();
   loadPark();
+  loadExtras();
   if (!openFromHash()) fit(...D.ext, 24);
 }).catch(err => { document.getElementById('loading').textContent = 'No se pudieron cargar los datos del mapa (' + err.message + ').'; });
 })();
