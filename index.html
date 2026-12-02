@@ -76,6 +76,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .near i { width: 10px; height: 10px; border-radius: 50%; }
 .near .nm { font-weight: 600; line-height: 1.25; }
 .near .st { font-size: 12.5px; color: var(--soft); line-height: 1.3; }
+.soon-label { display: block; margin-top: 12px; }
 .near .d { font-family: var(--mono); font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
 .card .now { font-weight: 600; line-height: 1.35; display: flex; gap: 8px; align-items: flex-start; }
 .route { margin-top: 4px; font: 600 14px var(--body); color: var(--accent); background: transparent; border: 1px solid var(--accent);
@@ -178,6 +179,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     <span class="label" id="nearLabel">Cerca tuyo, ahora</span>
     <p class="locmsg" id="locMsg"></p>
     <ul class="near" id="near"></ul>
+    <div id="soonBox" hidden>
+      <span class="label soon-label">Se liberan pronto</span>
+      <ul class="near" id="soon"></ul>
+    </div>
   </div>
 
   <div class="sec park" id="parkSec" hidden>
@@ -816,6 +821,7 @@ for (const m of ['ahora', 'regla', 'medido']) document.getElementById('m-' + m).
 setInterval(() => {
   const n = baNow(), changed = n.h !== now.h || n.dow !== now.dow; now = n;
   if (!D) return;
+  if (!changed && me && D) renderSoon();
   if (changed) { if (tOff) { tOff--; document.getElementById('nearLabel').textContent = `Cerca tuyo, ${whenTxt(tOff)}`; } if (mode === 'ahora') rebuild(); if (me) renderNear(); }
   else renderLegend();
   if (selected >= 0) showCard(selected);
@@ -882,12 +888,15 @@ function renderNear() {
   list = list.slice(0, 5);
   locMsg.textContent = list.length ? '' : 'No encontré lugares a menos de 800 m.';
   nearUl.innerHTML = '';
-  for (const { i, d, s } of list) {
+  for (const { i, d, s } of list) nearUl.appendChild(nearRow(i, d, s, `${NOW_WORD[s]} ${until(i, tOff)}`));
+  renderSoon();
+}
+function nearRow(i, d, s, text) {
     const li = document.createElement('li'), b = document.createElement('button');
     b.innerHTML = '<i></i><span><div class="nm"></div><div class="st"></div></span><span class="d"></span>';
     b.querySelector('i').style.background = `var(${MODES.ahora.find(m => m.k === s).c})`;
     b.querySelector('.nm').textContent = blockName(i);
-    b.querySelector('.st').textContent = `${NOW_WORD[s]} ${until(i, tOff)}`;
+    b.querySelector('.st').textContent = text;
     b.querySelector('.d').textContent = `${Math.round(d / 10) * 10} m`;
     if (i === selected) b.setAttribute('aria-current', 'true');
     b.onclick = () => {
@@ -896,7 +905,35 @@ function renderNear() {
       const bx = D.bb;
       fit(Math.min(bx[i*4], me.x), Math.min(bx[i*4+1], me.y), Math.max(bx[i*4+2], me.x), Math.max(bx[i*4+3], me.y), 60);
     };
-    li.appendChild(b); nearUl.appendChild(li);
+    li.appendChild(b); return li;
+}
+// blocks near you where parking is banned now and allowed within the next two hours. When a ban
+// ends, several spaces open at once and stay free longer than one that a car leaves
+function opening(wx, wy, R) {
+  const C = D.CELL, best = new Map();
+  for (let cx = Math.floor((wx - R) / C); cx <= Math.floor((wx + R) / C); cx++)
+    for (let cy = Math.floor((wy - R) / C); cy <= Math.floor((wy + R) / C); cy++) {
+      const a = D.grid.get(cx * 100000 + cy); if (!a) continue;
+      for (const i of a) {
+        if (/Sendero|Peatonal/.test(D.types[D.typ[i]] || '')) continue;
+        if (stateNow(i) !== 'N') continue;
+        let off = 1; while (off <= 2 && stateOff(i, off) === 'N') off++;
+        if (off > 2) continue;
+        const d = distTo(i, wx, wy); if (d > R) continue;
+        const key = D.st[i] + ':' + D.ade[i], cur = best.get(key);
+        if (!cur || off < cur.off || (off === cur.off && d < cur.d)) best.set(key, { i, d, off, s: stateOff(i, off) });
+      }
+    }
+  return [...best.values()].sort((a, b) => a.off - b.off || a.d - b.d);
+}
+function renderSoon() {
+  const box = document.getElementById('soonBox'), ul = document.getElementById('soon');
+  if (!me || !D) { box.hidden = true; return; }
+  const list = opening(me.x, me.y, 600).slice(0, 4);
+  box.hidden = !list.length; ul.innerHTML = '';
+  for (const { i, d, off, s } of list) {
+    const h = (now.h + off) % 24, mins = off * 60 - Number(now.m);
+    ul.appendChild(nearRow(i, d, s, `${NOW_WORD[s]} desde ${h === 0 ? 'la medianoche' : h === 1 ? 'la 1' : 'las ' + h} (en ${mins} min)`));
   }
 }
 // driving route from you to the start of the selected block, from the public OSRM server (OpenStreetMap data)
