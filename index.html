@@ -105,6 +105,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .legend .ico { width: 12px; height: 12px; justify-self: center; box-sizing: border-box; }
 .legend .ico.cam { border-radius: 50%; background: var(--stop); border: 3px solid var(--panel); outline: 1.5px solid var(--stop); }
 .legend .ico.bay { border-radius: 2px; background: var(--hours); }
+.legend .ico.risk { width: 14px; height: 14px; border-radius: 2px; background: linear-gradient(90deg, color-mix(in srgb, var(--no) 15%, transparent), color-mix(in srgb, var(--no) 60%, transparent)); }
+.legend .ico.bus { border-radius: 50%; background: var(--prog); width: 10px; height: 10px; }
 .legend button[aria-pressed="false"] .ico { opacity: .25; }
 .legend .old { color: var(--soft); font-size: 12px; }
 .layers { margin-top: 2px; padding-top: 8px; border-top: 1px dashed var(--line); }
@@ -213,6 +215,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     <div class="now"><i id="cNowDot"></i><span id="cNow"></span></div>
     <div class="rule"><i id="cDot"></i><span id="cRule"></span></div>
     <div class="tar" id="cTar"></div>
+    <div class="extra" id="cRisk"></div>
     <div class="extra" id="cExtra"></div>
     <button class="route" id="cRoute">Cómo llegar en auto</button>
     <button class="route" id="cShare">Compartir</button>
@@ -252,6 +255,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 
   <div class="sec foot">
     <div>Fuentes, todas del Gobierno de la Ciudad. Reglas del cordón: GeoServer, capa <code>estacionamiento_normativa</code>, bajada el 20/11/2026; es la que hoy usa el mapa de la Ciudad (la de BA Data es de 2020).
+    <span id="riskSrc"></span>
     <span id="extraSrc">Cámaras de control y dársenas de carga y descarga: BA Data.</span>
     Feriados: argentinadatos.com. No muestra cortes, obras, ferias ni eventos.
     <a href="https://geoserver.buenosaires.gob.ar/geoserver/ows?service=WFS&version=2.0.0&request=GetFeature&typeName=catalogo_og_130:estacionamiento_normativa&outputFormat=application/json&srsName=EPSG:4326" target="_blank" rel="noopener">Datos crudos (GeoJSON)</a></div>
@@ -517,6 +521,7 @@ function draw() {
     ctx.beginPath(); for (const i of ids) strokeSeg(i);
     ctx.strokeStyle = colors['--accent']; ctx.globalAlpha = 0.28; ctx.lineWidth = lw + 10; ctx.stroke(); ctx.globalAlpha = 1;
   }
+  drawRisk();
   // while following you live, drop the no-parking kerbs so the map reads at a glance from the car
   const live = mode === 'ahora' && (watchId !== null || hunt);
   for (const it of MODES[mode]) {
@@ -532,6 +537,7 @@ function draw() {
       ctx.lineWidth = lw * 2.2 + 1; ctx.stroke();
     }
   }
+  drawStops();
   // the bars count what is on screen: recount a moment after the map stops moving
   const vk = `${view.k},${view.tx},${view.ty},${W},${H}`;
   if (vk !== barsKey) { barsKey = vk; clearTimeout(barsT); barsT = setTimeout(renderBars, 150); }
@@ -571,7 +577,8 @@ function draw() {
 
 // traffic cameras and loading bays (BA Data). Both files are old, so their year is shown wherever they appear
 let X = null;
-const layerOn = { cam: true, bay: true };
+const layerOn = { cam: true, bay: true, risk: true, bus: true };
+let R = null; // where neighbours report badly parked cars (147 / Boti), and bus stops and taxi ranks
 try { const v = JSON.parse(localStorage.getItem('layers') || 'null'); if (v) Object.assign(layerOn, v); } catch (e) {}
 const CAM_WORD = ['analítica de video', 'control de velocidad', 'control de camiones'];
 const yearOf = d => d.slice(0, 4);
@@ -591,16 +598,112 @@ function loadExtras() {
     renderLayers(); if (selected >= 0) showCard(selected); dirty = true;
   }).catch(() => {});
 }
+function loadRisk() {
+  fetch('risk.json').then(r => r.ok ? r.json() : null).then(j => {
+    if (!j) return;
+    const c = j.complaints, pt = r => { const [x, y] = toWorld(r[0], r[1]); return { x, y, a: r[2] }; };
+    R = {
+      cells: c.rows, cell: c.cell, q: c.q, from: c.from, to: c.to, page: c.page, total: c.total,
+      bus: j.bus.map(pt), taxi: j.taxi.map(pt), stopsDate: j.fetched,
+    };
+    const d = t => t.split('-').reverse().join('/');
+    document.getElementById('riskSrc').innerHTML =
+      `Denuncias por autos mal estacionados (147, Boti y la app): <a href="${R.page}" target="_blank" rel="noopener">BA Data</a>, del ${d(R.from)} al ${d(R.to)}, contadas en cuadrados de ${R.cell} m. ` +
+      `Paradas de colectivo y de taxi: GeoServer, bajadas el ${d(R.stopsDate)}.`;
+    renderLayers(); if (selected >= 0) showCard(selected); dirty = true;
+  }).catch(() => {});
+}
+// four shades of red: how a 40 m square compares with the rest of the city
+const riskLevel = n => n >= R.q[2] ? 3 : n >= R.q[1] ? 2 : n >= R.q[0] ? 1 : 0;
+const MON = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+const monthYear = d => `${MON[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}`;
+function drawRisk() {
+  if (!R || !layerOn.risk || view.k < 0.08) return;
+  const s = R.cell * view.k, h = R.cell / 2, A = [0.07, 0.14, 0.24, 0.36];
+  const paths = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+  for (const r of R.cells) {
+    const sx = (r[0] - h) * view.k + view.tx, sy = (r[1] - h) * view.k + view.ty;
+    if (sx > W || sy > H || sx < -s || sy < -s) continue;
+    paths[riskLevel(r[2])].rect(sx, sy, s, s);
+  }
+  ctx.fillStyle = colors['--no'];
+  for (let l = 0; l < 4; l++) { ctx.globalAlpha = A[l]; ctx.fill(paths[l]); }
+  ctx.globalAlpha = 1;
+}
+function drawStops() {
+  if (!R || !layerOn.bus || view.k < 0.6) return;
+  const big = view.k >= 1.2, pad = 12;
+  for (const [list, col] of [[R.bus, '--prog'], [R.taxi, '--fg']]) {
+    for (const p of list) {
+      const sx = p.x * view.k + view.tx, sy = p.y * view.k + view.ty;
+      if (sx < -pad || sy < -pad || sx > W + pad || sy > H + pad) continue;
+      ctx.beginPath(); ctx.arc(sx, sy, big ? 5 : 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = colors[col]; ctx.fill();
+      if (big) { ctx.lineWidth = 1.5; ctx.strokeStyle = colors['--bg']; ctx.stroke(); }
+    }
+  }
+}
+// reports next to every kerb, worked out once: a report sits on the street's centre line, so it counts for both sides
+let kerbBad = null, kerbDep = null, badSorted = null;
+function kerbSums() {
+  const n = D.st.length, cell = R.cell, grid = new Map();
+  for (const r of R.cells) {
+    const k = Math.floor(r[0] / cell) * 100000 + Math.floor(r[1] / cell);
+    (grid.get(k) || grid.set(k, []).get(k)).push(r);
+  }
+  kerbBad = new Uint32Array(n); kerbDep = new Uint32Array(n);
+  const bb = D.bb, reach = cell / 2 + 10;
+  for (let i = 0; i < n; i++) {
+    const x0 = Math.floor((bb[i*4] - reach) / cell), x1 = Math.floor((bb[i*4+2] + reach) / cell);
+    const y0 = Math.floor((bb[i*4+1] - reach) / cell), y1 = Math.floor((bb[i*4+3] + reach) / cell);
+    let b = 0, d = 0;
+    for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) {
+      const list = grid.get(gx * 100000 + gy); if (!list) continue;
+      for (const r of list) if (distTo(i, r[0], r[1]) <= reach) { b += r[2]; d += r[3]; }
+    }
+    kerbBad[i] = b; kerbDep[i] = d;
+  }
+  badSorted = Float64Array.from(kerbBad).sort();
+}
+// share of kerbs with fewer reports than this one
+const rankOf = v => { let lo = 0, hi = badSorted.length; while (lo < hi) { const m = (lo + hi) >> 1; if (badSorted[m] < v) lo = m + 1; else hi = m; } return lo / badSorted.length; };
+// what the reports and the stops say about kerb i
+function riskFor(i) {
+  if (!R) return '';
+  if (!kerbBad) kerbSums();
+  const bb = D.bb, out = [], bad = kerbBad[i], dep = kerbDep[i];
+  const span = `entre ${monthYear(R.from)} y ${monthYear(R.to)}`;
+  if (bad) {
+    const pct = Math.floor(rankOf(bad) * 100);
+    const word = pct >= 50 ? `más que el ${pct}% de las cuadras` : 'pocas comparado con el resto de la ciudad';
+    out.push(`${bad} ${bad === 1 ? 'denuncia' : 'denuncias'} por autos mal estacionados en esta cuadra ${span}: ${word}.`);
+  } else out.push(`Sin denuncias por autos mal estacionados en esta cuadra ${span}.`);
+  if (dep) out.push(`${dep} ${dep === 1 ? 'reclamo' : 'reclamos'} por autos llevados al depósito.`);
+  const stop = (list, Rm) => { let best = null; for (const p of list) { if (p.x < bb[i*4] - Rm || p.x > bb[i*4+2] + Rm || p.y < bb[i*4+1] - Rm || p.y > bb[i*4+3] + Rm) continue; const d = distTo(i, p.x, p.y); if (d <= Rm && (!best || d < best.d)) best = { p, d }; } return best; };
+  // a stop at the corner belongs to the cross street: keep only stops whose address is on this street
+  // names differ in order and commas ("Scalabrini Ortiz, Raul Av." / "Raul Scalabrini Ortiz Av."): compare their words
+  const words = t => norm(t).replace(/[.,]/g, ' ').split(/\s+/).filter(Boolean).sort().join(' ');
+  const here = words(D.streets[D.st[i]]), onStreet = p => words(p.a.replace(/\s+\d+\s*$/, '')) === here;
+  const bus = stop(R.bus.filter(onStreet), 15), taxi = stop(R.taxi.filter(onStreet), 15);
+  if (bus) out.push(`Parada de colectivo en esta cuadra (${bus.p.a}): frente a la parada no se puede estacionar.`);
+  if (taxi) out.push(`Parada de taxis en esta cuadra (${taxi.p.a}).`);
+  return out.join(' ');
+}
 function renderLayers() {
   const ul = document.getElementById('layers');
-  if (!X) { ul.hidden = true; return; }
+  const items = [];
+  if (R) items.push(['risk', 'Denuncias por mal estacionamiento', R.total[0], `${monthYear(R.from)} a ${monthYear(R.to)}`],
+                    ['bus', 'Paradas de colectivo y taxi', R.bus.length + R.taxi.length, `dato de ${yearOf(R.stopsDate)}`]);
+  if (X) items.push(['cam', 'Cámaras de control', X.cams.length, `dato de ${yearOf(X.camDate)}`],
+                    ['bay', 'Dársenas de carga y descarga', X.bays.length, `dato de ${yearOf(X.bayDate)}`]);
+  if (!items.length) { ul.hidden = true; return; }
   ul.hidden = false; ul.innerHTML = '';
   const fmt = new Intl.NumberFormat('es-AR');
-  for (const [k, label, n, date] of [['cam', 'Cámaras de control', X.cams.length, X.camDate], ['bay', 'Dársenas de carga y descarga', X.bays.length, X.bayDate]]) {
+  for (const [k, label, n, when] of items) {
     const li = document.createElement('li'), b = document.createElement('button');
     b.setAttribute('aria-pressed', String(layerOn[k]));
     b.innerHTML = `<span class="ico ${k}"></span><span class="txt"></span><span class="n">${fmt.format(n)}</span>`;
-    b.querySelector('.txt').innerHTML = `${label} <span class="old">· dato de ${yearOf(date)}</span>`;
+    b.querySelector('.txt').innerHTML = `${label} <span class="old">· ${when}</span>`;
     b.title = 'Mostrar u ocultar';
     b.onclick = () => {
       layerOn[k] = !layerOn[k];
@@ -812,6 +915,7 @@ function showCard(i) {
   document.getElementById('cDot').style.background = `var(${it.c})`;
   const t = D.tariffs[D.tar[i]];
   document.getElementById('cTar').textContent = t ? `Estacionamiento medido: ${sentence(t).replace(/ - /g, ' · ')}` : 'Sin estacionamiento medido';
+  document.getElementById('cRisk').textContent = riskFor(i);
   document.getElementById('cExtra').textContent = extrasFor(i);
   if (!routeBusy) document.getElementById('cRouteTxt').textContent = route && route.i === i ? route.txt : '';
   placeCard();
@@ -1307,6 +1411,7 @@ fetch('kerbs.json').then(r => { if (!r.ok) throw new Error(r.status); return r.j
   rebuild();
   loadPark();
   loadExtras();
+  loadRisk();
   if (!openFromHash()) fit(...D.ext, 24);
 }).catch(err => { document.getElementById('loading').textContent = 'No se pudieron cargar los datos del mapa (' + err.message + ').'; });
 })();
