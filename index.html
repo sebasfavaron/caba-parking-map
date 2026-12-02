@@ -841,7 +841,7 @@ function loadPlaces() {
     if (!j) return;
     const pt = r => ({ x: r[0], y: r[1] });
     P = {
-      gar: j.garages.map(r => ({ ...pt(r), kind: r[2], name: r[3], a: r[4], fee: r[5], hrs: r[6], src: r[7] })),
+      gar: j.garages.map(r => ({ ...pt(r), kind: r[2], name: r[3], a: r[4], fee: r[5], hrs: r[6], src: r[7], how: r[8] ?? 3 })),
       moto: j.moto.map(r => ({ ...pt(r), name: r[2], a: r[3] })),
       ev: j.ev.map(r => ({ ...pt(r), name: r[2], a: r[3], hrs: r[4] })),
       date: j.fetched, src: j.sources,
@@ -902,7 +902,7 @@ function placesFor(i) {
     const what = KIND[p.kind] || (p.src === 'city' ? 'garaje' : 'estacionamiento');
     const bits = [p.name, p.a].filter(Boolean).join(', ');
     const extra = [p.hrs === '24/7' ? 'abierto 24 h' : '', p.fee === 0 ? 'gratis' : ''].filter(Boolean).join(', ');
-    out.push(`Si no hay lugar: ${what}${bits ? ` (${titleCase(bits)})` : ''} a ${Math.round(g.d / 10) * 10} m${extra ? `, ${extra}` : ''}.`);
+    out.push(`Si no hay lugar: ${what}${bits ? ` (${titleCase(bits)})` : ''} a ${Math.round(g.d / 10) * 10} m${extra ? `, ${extra}` : ''}${p.how >= 2 ? ' (la entrada puede estar sobre otra calle)' : ''}.`);
   }
   if (e) out.push(`Cargador para autos eléctricos${e.p.name ? ` (${e.p.name})` : ''} a ${Math.round(e.d / 10) * 10} m.`);
   return out.join(' ');

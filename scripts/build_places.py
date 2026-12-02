@@ -8,9 +8,17 @@ Best effort on purpose: a place in two sources counts once, a place in one sourc
 - Motorbike parking: OpenStreetMap plus the city's three motorbike datasets (2019).
 - Chargers: OpenStreetMap (amenity=charging_station).
 
+Garage points sit on the kerb, by the way in: a garage drawn in the middle of the block says nothing
+about which street to drive down. In order of trust:
+  0. an OSM parking_entrance on or next to the car park,
+  1. the address: the closest point of that street's kerb to the car park's outline (or the parcel),
+  2. no address: the point of the outline closest to any kerb,
+  3. nothing within reach: left where the source put it.
+Reads kerbs.json, so run it after the kerbs are built.
+
     python3 scripts/build_places.py
 """
-import csv, io, json, math, os, datetime, urllib.request, urllib.parse
+import csv, io, json, math, os, re, datetime, unicodedata, urllib.request, urllib.parse
 
 MAP_LON0, MAP_LAT0, MAP_KY = -58.4437, -34.6189, 110540
 MAP_KX = math.cos(math.radians(MAP_LAT0)) * 111320
@@ -42,8 +50,9 @@ def overpass():
     q = f"""[out:json][timeout:170];
 (nwr["amenity"="parking"]({s},{w},{n},{e});
  nwr["amenity"="motorcycle_parking"]({s},{w},{n},{e});
- nwr["amenity"="charging_station"]({s},{w},{n},{e}););
-out center tags;"""
+ nwr["amenity"="charging_station"]({s},{w},{n},{e});
+nwr["amenity"="parking_entrance"]({s},{w},{n},{e}););
+out tags geom;"""
     last = None
     for url in OVERPASS:
         try:
@@ -75,12 +84,137 @@ def title(s):
         a, b = s.split(', ', 1); s = f'{b} {a}'
     return ' '.join(w if w.isupper() and len(w) <= 3 and w not in ('DE', 'LA', 'EL', 'DEL', 'LOS', 'LAS', 'Y') else w.capitalize() for w in s.split())
 
+# kerbs.json: one row per kerb, coordinates as lon/lat x 1e5, first absolute and then deltas
+class Kerbs:
+    CELL = 60
+
+    def __init__(self, path):
+        j = json.load(open(path))
+        self.names = [words(n) for n in j['streets']]
+        self.segs, self.grid = [], {}
+        for r in j['rows']:
+            f, pts, lx, ly = r[7], [], 0, 0
+            for q in range(0, len(f), 2):
+                lx, ly = (f[0], f[1]) if q == 0 else (lx + f[q], ly + f[q + 1])
+                pts.append(world_f(lx / 1e5, ly / 1e5))
+            for a, b in zip(pts, pts[1:]):
+                k = len(self.segs); self.segs.append((a, b, r[0]))
+                for gx in range(int(min(a[0], b[0]) // self.CELL), int(max(a[0], b[0]) // self.CELL) + 1):
+                    for gy in range(int(min(a[1], b[1]) // self.CELL), int(max(a[1], b[1]) // self.CELL) + 1):
+                        self.grid.setdefault((gx, gy), []).append(k)
+
+    def streets_named(self, name):
+        # "Concepción Arenal" and "ARENAL, CONCEPCION", "Av. Santa Fe" and "SANTA FE AV.": the same words
+        w = words(name)
+        if not w:
+            return set()
+        return {i for i, n in enumerate(self.names) if n and (n <= w or w <= n)}
+
+    def nearest(self, x, y, reach, streets=None):
+        best = None
+        for gx in range(int((x - reach) // self.CELL), int((x + reach) // self.CELL) + 1):
+            for gy in range(int((y - reach) // self.CELL), int((y + reach) // self.CELL) + 1):
+                for k in self.grid.get((gx, gy), ()):
+                    a, b, st = self.segs[k]
+                    if streets is not None and st not in streets:
+                        continue
+                    px, py = closest_on(a, b, x, y)
+                    d = math.hypot(px - x, py - y)
+                    if d <= reach and (best is None or d < best[0]):
+                        best = (d, px, py)
+        return best
+
+STOP = {'AV', 'AVENIDA', 'CALLE', 'PJE', 'PASAJE', 'GRAL', 'GENERAL', 'DR', 'DOCTOR', 'PRES', 'PRESIDENTE', 'TTE', 'TENIENTE',
+        'CNEL', 'CORONEL', 'ING', 'INGENIERO', 'DE', 'DEL', 'LA', 'LAS', 'LOS', 'EL', 'Y', 'BLVD', 'BOULEVARD', 'STA', 'SAN'}
+
+def words(t):
+    t = unicodedata.normalize('NFD', t or '').encode('ascii', 'ignore').decode().upper()
+    return frozenset(w for w in re.split(r'[^A-Z0-9]+', t) if w and w not in STOP)
+
+def world_f(lon, lat):
+    return ((lon - MAP_LON0) * MAP_KX, -(lat - MAP_LAT0) * MAP_KY)
+
+def closest_on(a, b, x, y):
+    dx, dy = b[0] - a[0], b[1] - a[1]; L = dx * dx + dy * dy
+    t = 0 if L == 0 else max(0, min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / L))
+    return a[0] + t * dx, a[1] + t * dy
+
+def outline(el):
+    """The car park's shape in map metres: its outline every ~5 m, or the single point."""
+    if el['type'] == 'node':
+        return [world_f(el['lon'], el['lat'])]
+    rings = [el.get('geometry') or []] if el['type'] == 'way' else [m.get('geometry') or [] for m in el.get('members', []) if m.get('role') != 'inner']
+    pts = []
+    for ring in rings:
+        ring = [world_f(g['lon'], g['lat']) for g in ring if g]
+        for a, b in zip(ring, ring[1:]):
+            n = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) // 5))
+            pts += [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(n)]
+    return pts
+
+def centre(pts):
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    return ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+
+SIDEWALK = 5  # metres from the kerb line towards the building: the icon sits on the pavement, not on the kerb colour
+
+def place(K, pts, street, entrances=()):
+    """Where the way in is. Returns x, y and how it was found (0 entrance, 1 address, 2 nearest street, 3 not moved)."""
+    cx, cy = centre(pts)
+    found, how = None, 3
+    for ex, ey in entrances:
+        hit = K.nearest(ex, ey, 30)
+        if hit:
+            found, how, ref = hit, 0, (ex, ey); break
+    if not found:
+        named = K.streets_named(street) if street else set()
+        for streets, reach, h in ((named, 150, 1), (None, 120, 2)):
+            if streets == set():
+                continue
+            for px, py in pts:
+                hit = K.nearest(px, py, reach, streets)
+                if hit and (not found or hit[0] < found[0]):
+                    found, ref = hit, (px, py)
+            if found:
+                how = h; break
+    if not found:
+        return round(cx), round(cy), 3
+    _, kx, ky = found
+    # step back from the kerb towards the car park, so the icon lands on the pavement in front of it
+    vx, vy = ref[0] - kx, ref[1] - ky
+    if abs(vx) + abs(vy) < 1:
+        vx, vy = cx - kx, cy - ky
+    d = math.hypot(vx, vy) or 1
+    s = min(SIDEWALK, d)
+    return round(kx + vx / d * s), round(ky + vy / d * s), how
+
 def main():
     els = overpass()
+    K = Kerbs(os.path.join(os.path.dirname(__file__), '..', 'kerbs.json'))
+    entr = [world_f(e['lon'], e['lat']) for e in els if e.get('tags', {}).get('amenity') == 'parking_entrance' and 'lon' in e]
+    egrid = {}
+    for e in entr:
+        egrid.setdefault((int(e[0] // 50), int(e[1] // 50)), []).append(e)
+    def entrances_for(pts):
+        # entrances on the outline or within 15 m of it (or 40 m of a car park mapped as a single point)
+        reach = 40 if len(pts) == 1 else 15
+        out = set()
+        for px, py in pts:
+            for gx in range(int(px // 50) - 1, int(px // 50) + 2):
+                for gy in range(int(py // 50) - 1, int(py // 50) + 2):
+                    for e in egrid.get((gx, gy), ()):
+                        if math.hypot(e[0] - px, e[1] - py) <= reach:
+                            out.add(e)
+        return sorted(out)
     garages, moto, ev = [], [], []
     for el in els:
         t = el.get('tags', {})
-        lon, lat = (el['lon'], el['lat']) if 'lon' in el else (el['center']['lon'], el['center']['lat'])
+        if 'lon' in el:
+            lon, lat = el['lon'], el['lat']
+        elif el.get('bounds'):
+            b = el['bounds']; lon, lat = (b['minlon'] + b['maxlon']) / 2, (b['minlat'] + b['maxlat']) / 2
+        else:
+            continue
         if not inside(lon, lat):
             continue
         a = t.get('amenity')
@@ -90,8 +224,10 @@ def main():
             if t.get('parking') in ('street_side', 'lane', 'on_street', 'layby'):
                 continue  # that is the kerb itself, already on the map
             fee = {'yes': 1, 'no': 0}.get(t.get('fee'), -1)
-            garages.append(world(lon, lat) + [KIND.get(t.get('parking'), 0), t.get('name') or t.get('operator') or '',
-                                              addr(t), fee, t.get('opening_hours') or '', 'osm'])
+            pts = outline(el) or [world_f(lon, lat)]
+            x, y, how = place(K, pts, t.get('addr:street'), entrances_for(pts))
+            garages.append([x, y, KIND.get(t.get('parking'), 0), t.get('name') or t.get('operator') or '',
+                            addr(t), fee, t.get('opening_hours') or '', 'osm', how, *map(round, centre(pts))])
         elif a == 'motorcycle_parking':
             moto.append(world(lon, lat) + [t.get('name') or '', addr(t), 'osm'])
         elif a == 'charging_station':
@@ -102,12 +238,12 @@ def main():
     # city garages, unless OSM already has one within 40 m
     grid = {}
     for g in garages:
-        grid.setdefault((g[0] // 40, g[1] // 40), []).append(g)
+        grid.setdefault((g[9] // 40, g[10] // 40), []).append(g)
     def near(x, y, r=40):
         for gx in range(x // 40 - 1, x // 40 + 2):
             for gy in range(y // 40 - 1, y // 40 + 2):
                 for g in grid.get((gx, gy), []):
-                    if math.hypot(g[0] - x, g[1] - y) <= r:
+                    if math.hypot(g[9] - x, g[10] - y) <= r:
                         return True
         return False
     city_g = 0
@@ -123,7 +259,8 @@ def main():
         x, y = world(lon, lat)
         if near(x, y):
             continue
-        garages.append([x, y, 0, title(r.get('nombre')), f"{title(r.get('calle_nombre'))} {r.get('calle_altura') or ''}".strip(), 1, '', 'city'])
+        px, py, how = place(K, [world_f(lon, lat)], r.get('calle_nombre'))
+        garages.append([px, py, 0, title(r.get('nombre')), f"{title(r.get('calle_nombre'))} {r.get('calle_altura') or ''}".strip(), 1, '', 'city', how])
         city_g += 1
 
     city_m = 0
@@ -151,7 +288,7 @@ def main():
             'cityYear': '2019',
         },
         # x, y, kind (0 unknown, 1 open air, 2 building, 3 underground), name, address, fee (1 yes, 0 no, -1 unknown), hours, source
-        'garages': garages,
+        'garages': [g[:9] for g in garages],
         # x, y, name, address, source
         'moto': moto,
         # x, y, name, address, hours, access
@@ -160,6 +297,7 @@ def main():
     dst = os.path.join(os.path.dirname(__file__), '..', 'places.json')
     with open(dst, 'w') as f:
         json.dump(out, f, ensure_ascii=False, separators=(',', ':'))
+    print('placed by', {h: sum(1 for g in garages if g[8] == h) for h in range(4)}, '(0 entrance, 1 address, 2 nearest street, 3 not moved)')
     print(len(garages), 'garages', f'({osm_g} osm, {city_g} city)', len(moto), 'moto', f'({city_m} city)', len(ev), 'ev',
           os.path.getsize(dst) // 1024, 'KB')
 
