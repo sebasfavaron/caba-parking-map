@@ -269,7 +269,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 const LON0 = -58.4437, LAT0 = -34.6189;
 const KX = Math.cos(LAT0 * Math.PI / 180) * 111320, KY = 110540;
 const canvas = document.getElementById('map');
-const ctx = canvas.getContext('2d');
+let ctx = canvas.getContext('2d');   // swapped for the snapshot canvas while it is drawn
 let W = 0, H = 0, DPR = 1;
 let view = { k: 0.04, tx: 0, ty: 0 };
 let D = null;          // decoded data
@@ -526,12 +526,14 @@ function draw() {
   drawRisk(lw);
   // while following you live, drop the no-parking kerbs so the map reads at a glance from the car
   const live = mode === 'ahora' && (watchId !== null || hunt);
+  // far out both kerbs of a street fall on the same pixel: draw one side and halve the work
+  const lod = view.k < 0.15, side = D.side;
   for (const it of MODES[mode]) {
     if (hidden[mode].has(it.k) || (live && it.k === 'N')) continue;
     const ids = buckets[it.k]; if (!ids) continue;
     const thick = mode === 'ahora' && tOff > 0 && it.k !== 'N';
     ctx.beginPath();
-    for (let j = 0; j < ids.length; j++) { const i = ids[j]; if (visible(i, 10) && !(thick && opens[i])) strokeSeg(i); }
+    for (let j = 0; j < ids.length; j++) { const i = ids[j]; if (!(lod && side[i]) && visible(i, 10) && !(thick && opens[i])) strokeSeg(i); }
     ctx.strokeStyle = colors[it.c]; ctx.lineWidth = lw; ctx.stroke();
     if (thick) {
       ctx.beginPath();
@@ -542,7 +544,7 @@ function draw() {
   drawStops();
   // the bars count what is on screen: recount a moment after the map stops moving
   const vk = `${view.k},${view.tx},${view.ty},${W},${H}`;
-  if (vk !== barsKey) { barsKey = vk; clearTimeout(barsT); barsT = setTimeout(renderBars, 150); }
+  if (!snapping && vk !== barsKey) { barsKey = vk; clearTimeout(barsT); barsT = setTimeout(renderBars, 150); }
   if (selected >= 0) {
     ctx.beginPath(); strokeSeg(selected);
     ctx.strokeStyle = colors['--fg']; ctx.lineWidth = lw + 5; ctx.stroke();
@@ -624,11 +626,11 @@ const monthYear = d => `${MON[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}`;
 // a red band along each kerb, darker the more reports it has compared with the rest of the city
 function drawRisk(lw) {
   if (!kerbLvl || !layerOn.risk) return;
-  const A = [0, 0.16, 0.3, 0.48], wide = lw + Math.max(4, Math.min(22, 9 * view.k));
+  const A = [0, 0.16, 0.3, 0.48], wide = lw + Math.max(4, Math.min(22, 9 * view.k)), lod = view.k < 0.15, side = D.side;
   ctx.strokeStyle = colors['--no']; ctx.lineWidth = wide;
   for (let l = 1; l < 4; l++) {
     const ids = riskIds[l]; ctx.beginPath();
-    for (let j = 0; j < ids.length; j++) if (visible(ids[j], 20)) strokeSeg(ids[j]);
+    for (let j = 0; j < ids.length; j++) if (!(lod && side[ids[j]]) && visible(ids[j], 20)) strokeSeg(ids[j]);
     ctx.globalAlpha = A[l]; ctx.stroke();
   }
   ctx.globalAlpha = 1;
@@ -998,12 +1000,12 @@ canvas.addEventListener('pointermove', e => {
   if (ptrs.size === 1) {
     const dx = e.clientX - prev[0], dy = e.clientY - prev[1];
     if (Math.abs(dx) + Math.abs(dy) > 0) { if (!dragMoved && Math.hypot(dx, dy) < 2) return; dragMoved = true; canvas.classList.add('dragging'); }
-    view.tx += dx; view.ty += dy; dirty = true;
+    view.tx += dx; view.ty += dy; dirty = true; gesture();
   } else if (ptrs.size === 2) {
     const [a, b] = [...ptrs.values()];
     const d = Math.hypot(a[0] - b[0], a[1] - b[1]), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
     if (lastPinch) { zoomAt(mx, my, d / lastPinch.d); view.tx += mx - lastPinch.mx; view.ty += my - lastPinch.my; }
-    lastPinch = { d, mx, my }; dragMoved = true;
+    lastPinch = { d, mx, my }; dragMoved = true; gesture();
   }
 });
 function endPtr(e) {
@@ -1019,7 +1021,7 @@ function zoomAt(sx, sy, f) {
   const nk = Math.max(0.01, Math.min(12, view.k * f)); f = nk / view.k;
   view.tx = sx - (sx - view.tx) * f; view.ty = sy - (sy - view.ty) * f; view.k = nk; dirty = true;
 }
-canvas.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0018))); }, { passive: false });
+canvas.addEventListener('wheel', e => { e.preventDefault(); gesture(); zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0018))); }, { passive: false });
 canvas.addEventListener('dblclick', e => zoomAt(e.clientX, e.clientY, 2));
 document.getElementById('zin').onclick = () => zoomAt(W / 2, H / 2, 1.8);
 document.getElementById('zout').onclick = () => zoomAt(W / 2, H / 2, 1 / 1.8);
@@ -1467,7 +1469,47 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', readColors
 window.addEventListener('resize', resize);
 if (document.fonts) document.fonts.ready.then(() => { dirty = true; });
 
-function loop() { if (dirty) draw(); requestAnimationFrame(loop); }
+// While a finger or the wheel moves the map, the frame is a snapshot drawn once with a margin around the
+// screen, slid and scaled: one image instead of 50,000 kerbs. The real map comes back 140 ms after it stops.
+let moving = false, moveT = 0, snapping = false, snapStale = true, snapT = 0;
+const S = { c: null, k: 1, tx: 0, ty: 0, w: 0, h: 0 };
+function gesture() { moving = true; clearTimeout(moveT); moveT = setTimeout(() => { moving = false; dirty = true; }, 140); }
+function buildSnap() {
+  const M = Math.round(0.35 * Math.max(W, H)), w = W + 2 * M, h = H + 2 * M;
+  if (!S.c) S.c = document.createElement('canvas');
+  if (S.c.width !== w || S.c.height !== h) { S.c.width = w; S.c.height = h; }
+  const keep = { ctx, W, H, DPR, tx: view.tx, ty: view.ty, dirty };
+  // 1 px per CSS px: a moving map does not need retina sharpness, and it keeps the canvas small on phones
+  ctx = S.c.getContext('2d'); W = w; H = h; DPR = 1; view.tx += M; view.ty += M; snapping = true;
+  try { draw(); } finally {
+    ctx = keep.ctx; W = keep.W; H = keep.H; DPR = keep.DPR; view.tx = keep.tx; view.ty = keep.ty; dirty = keep.dirty; snapping = false;
+  }
+  S.k = view.k; S.tx = view.tx + M; S.ty = view.ty + M; S.w = w; S.h = h; snapStale = false;
+}
+function snapCovers() {
+  const f = view.k / S.k; if (!S.c || f > 2.5 || f < 0.4) return false;
+  const x0 = view.tx - S.tx * f, y0 = view.ty - S.ty * f;
+  return x0 <= 0 && y0 <= 0 && x0 + S.w * f >= W && y0 + S.h * f >= H;
+}
+function fastFrame() {
+  if (snapStale || !snapCovers()) buildSnap();
+  dirty = false;
+  const f = view.k / S.k;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = colors['--bg']; ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(S.c, view.tx - S.tx * f, view.ty - S.ty * f, S.w * f, S.h * f);
+}
+function loop() {
+  if (dirty) {
+    if (moving && D) fastFrame();
+    else {
+      draw(); snapStale = true;
+      // have the next snapshot ready before the next gesture, once the map has been still a moment
+      clearTimeout(snapT); snapT = setTimeout(() => { if (!moving && snapStale && D) buildSnap(); }, 300);
+    }
+  }
+  requestAnimationFrame(loop);
+}
 readColors(); resize(); loop();
 
 fetch('kerbs.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(j => {
