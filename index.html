@@ -1539,7 +1539,7 @@ window.addEventListener('storage', e => { if (e.key === 'parked') loadPark(); })
 // "the rule is wrong": a Google Form, opened with the block, the rule and its link already filled in. No backend:
 // the answers land in the form owner's sheet. REPORT_FORM is the form's "pre-filled link", made by typing
 // CUADRA, REGLA and LINK as the answers; until it is set the button stays hidden.
-const REPORT_FORM = '';
+const REPORT_FORM = 'https://docs.google.com/forms/d/e/1FAIpQLSc4sIsWKlrfllwLZ_SE2pvUPv9HhY--4vWxmSfRTOmsC0Dqng/viewform?usp=pp_url&entry.1741042157=CUADRA&entry.450405472=REGLA&entry.558674613=LINK';
 document.getElementById('cReport').onclick = () => {
   if (selected < 0 || !REPORT_FORM) return;
   const i = selected, side = D.side[i] === 0 ? 'derecho' : 'izquierdo';
