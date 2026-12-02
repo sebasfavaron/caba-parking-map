@@ -1,0 +1,16 @@
+{
+  "name": "Dónde estacionar en CABA",
+  "short_name": "Estacionar",
+  "description": "Cada cordón de la Ciudad con su regla: dónde se puede estacionar ahora, dónde se paga y dónde no.",
+  "lang": "es-AR",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#e9ecf1",
+  "theme_color": "#1d4ec4",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icons/maskable-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

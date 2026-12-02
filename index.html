@@ -1,6 +1,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Dónde estacionar en CABA</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#1d4ec4">
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Estacionar">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
@@ -109,7 +115,12 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .legend .ico.bin { width: 9px; height: 9px; background: var(--soft); }
 .legend .ico.mkt { border-radius: 50%; background: var(--angle); border: 2px solid var(--panel); outline: 1.5px solid var(--angle); }
 .legend .ico.bus { border-radius: 50%; background: var(--prog); width: 10px; height: 10px; }
+.legend .ico.gar { border-radius: 3px; background: var(--prog); color: #fff; font: 700 9px/12px var(--body); text-align: center; }
+.legend .ico.gar::after { content: 'P'; }
+.legend .ico.moto { width: 9px; height: 9px; transform: rotate(45deg); background: var(--simple); }
+.legend .ico.ev { border-radius: 50%; background: var(--ok); }
 .legend button[aria-pressed="false"] .ico { opacity: .25; }
+.report { justify-self: start; margin: 2px 0 0; padding: 0; font: 13px var(--body); color: var(--soft); background: none; border: 0; text-decoration: underline; cursor: pointer; }
 .legend .old { color: var(--soft); font-size: 12px; }
 .layers { margin-top: 2px; padding-top: 8px; border-top: 1px dashed var(--line); }
 .card .extra { color: var(--soft); line-height: 1.35; }
@@ -219,10 +230,12 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     <div class="tar" id="cTar"></div>
     <div class="extra" id="cRisk"></div>
     <div class="extra" id="cExtra"></div>
+    <div class="extra" id="cPlaces"></div>
     <button class="route" id="cRoute">Cómo llegar en auto</button>
     <button class="route" id="cShare">Compartir</button>
     <button class="route" id="cPark">Estacioné acá</button>
     <p class="locmsg" id="cRouteTxt"></p>
+    <button class="report" id="cReport" hidden>¿La regla está mal? Avisanos</button>
     <div class="hunt" id="hunt" hidden>
       <p id="huntTxt"></p>
       <div class="row"><button class="route" id="huntNext">Probar otra cuadra</button><button class="route" id="huntStop">Ya estacioné</button></div>
@@ -256,10 +269,11 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   </div>
 
   <div class="sec foot">
-    <div>Fuentes, todas del Gobierno de la Ciudad. Reglas del cordón: GeoServer, capa <code>estacionamiento_normativa</code>, bajada el 20/11/2026; es la que hoy usa el mapa de la Ciudad (la de BA Data es de 2020).
+    <div>Fuentes: Gobierno de la Ciudad y OpenStreetMap. Reglas del cordón: GeoServer, capa <code>estacionamiento_normativa</code>, bajada el 20/11/2026; es la que hoy usa el mapa de la Ciudad (la de BA Data es de 2020).
     <span id="riskSrc"></span>
     <span id="extraSrc">Cámaras de control y dársenas de carga y descarga: BA Data.</span>
-    Feriados: argentinadatos.com. No muestra cortes, obras, ferias ni eventos.
+    <span id="placesSrc"></span>
+    Feriados: argentinadatos.com. No muestra cortes de calle, obras ni eventos.
     <a href="https://geoserver.buenosaires.gob.ar/geoserver/ows?service=WFS&version=2.0.0&request=GetFeature&typeName=catalogo_og_130:estacionamiento_normativa&outputFormat=application/json&srsName=EPSG:4326" target="_blank" rel="noopener">Datos crudos (GeoJSON)</a></div>
   </div>
 </aside>
@@ -553,6 +567,7 @@ function draw() {
     ctx.strokeStyle = colors[it ? it.c : '--fg']; ctx.lineWidth = lw + 1.5; ctx.stroke();
   }
   drawExtras();
+  drawPlaces();
   if (view.k > 0.9 && !(basemap && basemapOk)) drawLabels();
   if (parked && parked.i >= 0) {
     const sx = parked.x * view.k + view.tx, sy = parked.y * view.k + view.ty;
@@ -581,7 +596,7 @@ function draw() {
 
 // traffic cameras and loading bays (BA Data). Both files are old, so their year is shown wherever they appear
 let X = null;
-const layerOn = { cam: true, bay: true, risk: true, bus: true, bin: true, mkt: true };
+const layerOn = { cam: true, bay: true, risk: true, bus: true, bin: true, mkt: true, gar: true, moto: true, ev: true };
 let R = null; // where neighbours report badly parked cars (147 / Boti), and bus stops and taxi ranks
 try { const v = JSON.parse(localStorage.getItem('layers') || 'null'); if (v) Object.assign(layerOn, v); } catch (e) {}
 const CAM_WORD = ['analítica de video', 'control de velocidad', 'control de camiones'];
@@ -764,6 +779,9 @@ function renderLayers() {
                     ['bus', 'Paradas de colectivo y taxi', R.bus.length + R.taxi.length, `dato de ${yearOf(R.stopsDate)}`],
                     ['bin', 'Contenedores de basura', R.bins.length, `dato de ${yearOf(R.stopsDate)}`],
                     ['mkt', 'Ferias', R.markets.length + R.fairs.length, `dato de ${yearOf(R.stopsDate)}`]);
+  if (P) items.push(['gar', 'Garajes y playas', P.gar.length, `OSM ${yearOf(P.date)} y Ciudad ${P.src.cityYear}`],
+                    ['moto', 'Estacionamiento de motos', P.moto.length, `OSM ${yearOf(P.date)} y Ciudad ${P.src.cityYear}`],
+                    ['ev', 'Cargadores para eléctricos', P.ev.length, `OSM ${yearOf(P.date)}`]);
   if (X) items.push(['cam', 'Cámaras de control', X.cams.length, `dato de ${yearOf(X.camDate)}`],
                     ['bay', 'Dársenas de carga y descarga', X.bays.length, `dato de ${yearOf(X.bayDate)}`]);
   if (!items.length) { ul.hidden = true; return; }
@@ -813,6 +831,80 @@ function extrasFor(i) {
   if (bay) out.push(`Dársena de carga y descarga en esta cuadra (${titleCase(bay.p.a)}): si estacionás ahí te lleva la grúa.`);
   if (cam) out.push(`Cámara de control (${CAM_WORD[cam.p.t] || 'tránsito'}) a ${Math.round(cam.d)} m.`);
   if (out.length) out.push(`Datos de ${yearOf(bay && cam ? (X.bayDate > X.camDate ? X.bayDate : X.camDate) : bay ? X.bayDate : X.camDate)}: pueden haber cambiado.`);
+  return out.join(' ');
+}
+
+// garages and car parks for when the kerb is full, motorbike parking and chargers (places.json, built daily)
+let P = null;
+function loadPlaces() {
+  fetch('places.json').then(r => r.ok ? r.json() : null).then(j => {
+    if (!j) return;
+    const pt = r => ({ x: r[0], y: r[1] });
+    P = {
+      gar: j.garages.map(r => ({ ...pt(r), kind: r[2], name: r[3], a: r[4], fee: r[5], hrs: r[6], src: r[7] })),
+      moto: j.moto.map(r => ({ ...pt(r), name: r[2], a: r[3] })),
+      ev: j.ev.map(r => ({ ...pt(r), name: r[2], a: r[3], hrs: r[4] })),
+      date: j.fetched, src: j.sources,
+    };
+    const d = t => t.split('-').reverse().join('/');
+    document.getElementById('placesSrc').innerHTML =
+      `Garajes, playas, estacionamientos de motos y cargadores: <a href="${P.src.osm}" target="_blank" rel="noopener">OpenStreetMap</a>, bajado el ${d(P.date)}, ` +
+      `más los registros de <a href="${P.src.garages}" target="_blank" rel="noopener">garajes</a> y <a href="${P.src.moto}" target="_blank" rel="noopener">motos</a> de BA Data (${P.src.cityYear}); puede haber cerrados que siguen figurando.`;
+    renderLayers(); if (selected >= 0) showCard(selected); dirty = true;
+  }).catch(() => {});
+}
+function drawPlaces() {
+  if (!P) return;
+  const pad = 14, big = view.k >= 1.2;
+  const on = p => { const sx = p.x * view.k + view.tx, sy = p.y * view.k + view.ty; return sx > -pad && sy > -pad && sx < W + pad && sy < H + pad ? [sx, sy] : null; };
+  if (layerOn.gar && view.k >= 0.6) {
+    const r = big ? 7 : 3;
+    ctx.fillStyle = colors['--prog']; ctx.strokeStyle = colors['--bg']; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    const shown = [];
+    for (const g of P.gar) { const q = on(g); if (!q) continue; shown.push(q); ctx.roundRect ? ctx.roundRect(q[0] - r, q[1] - r, r * 2, r * 2, big ? 3 : 1) : ctx.rect(q[0] - r, q[1] - r, r * 2, r * 2); }
+    ctx.fill(); if (big) ctx.stroke();
+    if (big && shown.length < 400) {
+      ctx.fillStyle = '#fff'; ctx.font = '700 10px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (const q of shown) ctx.fillText('P', q[0], q[1] + 0.5);
+    }
+  }
+  if (layerOn.moto && view.k >= 0.6) {
+    const r = big ? 5 : 2.5;
+    ctx.fillStyle = colors['--simple']; ctx.strokeStyle = colors['--bg']; ctx.lineWidth = 1.5;
+    for (const m of P.moto) {
+      const q = on(m); if (!q) continue;
+      ctx.beginPath(); ctx.moveTo(q[0], q[1] - r); ctx.lineTo(q[0] + r, q[1]); ctx.lineTo(q[0], q[1] + r); ctx.lineTo(q[0] - r, q[1]); ctx.closePath();
+      ctx.fill(); if (big) ctx.stroke();
+    }
+  }
+  if (layerOn.ev && view.k >= 0.15) {
+    const r = big ? 7 : 4;
+    for (const e of P.ev) {
+      const q = on(e); if (!q) continue;
+      ctx.beginPath(); ctx.arc(q[0], q[1], r, 0, Math.PI * 2);
+      ctx.fillStyle = colors['--ok']; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = colors['--bg']; ctx.stroke();
+      if (big) { // a lightning bolt
+        const x = q[0], y = q[1]; ctx.beginPath();
+        ctx.moveTo(x + 1, y - 5); ctx.lineTo(x - 3, y + 1); ctx.lineTo(x, y + 1); ctx.lineTo(x - 1, y + 5); ctx.lineTo(x + 3, y - 1); ctx.lineTo(x, y - 1); ctx.closePath();
+        ctx.fillStyle = '#fff'; ctx.fill();
+      }
+    }
+  }
+}
+// the closest garage to kerb i, for when there is no room on the street
+function placesFor(i) {
+  if (!P) return '';
+  const near = (list, R) => { let best = null; const bb = D.bb; for (const p of list) { if (p.x < bb[i*4] - R || p.x > bb[i*4+2] + R || p.y < bb[i*4+1] - R || p.y > bb[i*4+3] + R) continue; const d = distTo(i, p.x, p.y); if (d <= R && (!best || d < best.d)) best = { p, d }; } return best; };
+  const out = [], g = near(P.gar, 500), e = near(P.ev, 400);
+  if (g) {
+    const KIND = ['', 'playa', 'garaje', 'estacionamiento subterráneo'], p = g.p;
+    const what = KIND[p.kind] || (p.src === 'city' ? 'garaje' : 'estacionamiento');
+    const bits = [p.name, p.a].filter(Boolean).join(', ');
+    const extra = [p.hrs === '24/7' ? 'abierto 24 h' : '', p.fee === 0 ? 'gratis' : ''].filter(Boolean).join(', ');
+    out.push(`Si no hay lugar: ${what}${bits ? ` (${titleCase(bits)})` : ''} a ${Math.round(g.d / 10) * 10} m${extra ? `, ${extra}` : ''}.`);
+  }
+  if (e) out.push(`Cargador para autos eléctricos${e.p.name ? ` (${e.p.name})` : ''} a ${Math.round(e.d / 10) * 10} m.`);
   return out.join(' ');
 }
 
@@ -987,6 +1079,8 @@ function showCard(i) {
   document.getElementById('cTar').textContent = t ? `Estacionamiento medido: ${sentence(t).replace(/ - /g, ' · ')}` : 'Sin estacionamiento medido';
   document.getElementById('cRisk').textContent = riskFor(i);
   document.getElementById('cExtra').textContent = extrasFor(i);
+  document.getElementById('cPlaces').textContent = placesFor(i);
+  document.getElementById('cReport').hidden = !REPORT_FORM;
   if (!routeBusy) document.getElementById('cRouteTxt').textContent = route && route.i === i ? route.txt : '';
   placeCard();
 }
@@ -1411,16 +1505,28 @@ document.getElementById('pShow').onclick = () => {
   fit(D.bb[i*4] - 150, D.bb[i*4+1] - 150, D.bb[i*4+2] + 150, D.bb[i*4+3] + 150, 20);
 };
 // a calendar file with an alarm half an hour before the rule changes
+// "Agendar aviso" opens the phone's own calendar: Google Calendar on Android, the system sheet on iPhone
+// (it only appears for a calendar file served from a URL), and a downloaded file anywhere else.
 document.getElementById('pIcs').onclick = () => {
   const c = parkDeadline(); if (!c) return;
   const end = instant(c), start = new Date(end - 30 * 60000);
   const z = d => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
-  const esc = t => t.replace(/[\\;,]/g, m => '\\' + m);
   const url = location.origin + location.pathname + parked.h;
+  const title = 'Mover el auto: ' + blockName(parked.i), desc = `Desde las ${c.h}:00 no se puede estacionar ahí.`;
+  const ua = navigator.userAgent;
+  if (/Android/i.test(ua)) {
+    const g = new URLSearchParams({ action: 'TEMPLATE', text: title, dates: `${z(start)}/${z(end)}`, details: `${desc} ${url}`, location: blockName(parked.i) + ', CABA' });
+    window.open('https://calendar.google.com/calendar/render?' + g, '_blank', 'noopener');
+    return;
+  }
+  if (navigator.onLine !== false && location.protocol === 'https:') {
+    location.href = '/api/ics?' + new URLSearchParams({ e: end.getTime(), t: title, d: desc, u: url, id: parked.t });
+    return;
+  }
+  const esc = t => t.replace(/[\;,]/g, m => '\\' + m);
   const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//mapa.ballbox.app//estacione//ES', 'BEGIN:VEVENT',
     `UID:${parked.t}@mapa.ballbox.app`, `DTSTAMP:${z(new Date())}`, `DTSTART:${z(start)}`, `DTEND:${z(end)}`,
-    `SUMMARY:${esc('Mover el auto: ' + blockName(parked.i))}`,
-    `DESCRIPTION:${esc(`Desde las ${c.h}:00 no se puede estacionar ahí. ${url}`)}`, `URL:${url}`,
+    `SUMMARY:${esc(title)}`, `DESCRIPTION:${esc(`${desc} ${url}`)}`, `URL:${url}`,
     'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Mover el auto', 'TRIGGER:PT0M', 'END:VALARM',
     'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
   const a = document.createElement('a');
@@ -1430,6 +1536,21 @@ document.getElementById('pIcs').onclick = () => {
 };
 window.addEventListener('storage', e => { if (e.key === 'parked') loadPark(); });
 
+// "the rule is wrong": a Google Form, opened with the block, the rule and its link already filled in. No backend:
+// the answers land in the form owner's sheet. REPORT_FORM is the form's "pre-filled link", made by typing
+// CUADRA, REGLA and LINK as the answers; until it is set the button stays hidden.
+const REPORT_FORM = '';
+document.getElementById('cReport').onclick = () => {
+  if (selected < 0 || !REPORT_FORM) return;
+  const i = selected, side = D.side[i] === 0 ? 'derecho' : 'izquierdo';
+  const fill = {
+    CUADRA: `${titleCase(D.streets[D.st[i]])} ${D.ade[i]}–${D.aha[i]}, lado ${side}`,
+    REGLA: sentence(D.rules[D.rul[i]]) + (D.tariffs[D.tar[i]] ? ` · Medido: ${sentence(D.tariffs[D.tar[i]])}` : ''),
+    LINK: location.origin + location.pathname + blockHash(i),
+  };
+  const u = REPORT_FORM.replace(/=(CUADRA|REGLA|LINK)(?=&|$)/g, (m, k) => '=' + encodeURIComponent(fill[k]));
+  window.open(u, '_blank', 'noopener');
+};
 document.getElementById('cShare').onclick = async () => {
   if (selected < 0) return;
   const i = selected, url = location.origin + location.pathname + blockHash(i);
@@ -1511,6 +1632,8 @@ function loop() {
   requestAnimationFrame(loop);
 }
 readColors(); resize(); loop();
+// works without signal once opened: see sw.js
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('/sw.js').catch(() => {});
 
 fetch('kerbs.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(j => {
   D = decode(j);
@@ -1522,6 +1645,7 @@ fetch('kerbs.json').then(r => { if (!r.ok) throw new Error(r.status); return r.j
   loadPark();
   loadExtras();
   loadRisk();
+  loadPlaces();
   if (!openFromHash()) fit(...D.ext, 24);
 }).catch(err => { document.getElementById('loading').textContent = 'No se pudieron cargar los datos del mapa (' + err.message + ').'; });
 })();

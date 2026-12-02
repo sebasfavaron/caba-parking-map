@@ -1,0 +1,72 @@
+# Every morning: download the city and OpenStreetMap data again, and commit what changed.
+# Vercel deploys main on its own, so a commit here is a new version of the map.
+# A source that fails keeps yesterday's file: each script writes its JSON only when it finished.
+name: Refrescar datos
+
+on:
+  schedule:
+    - cron: '0 9 * * *'   # 06:00 in Buenos Aires
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Garajes, motos y cargadores (OpenStreetMap + BA Data)
+        continue-on-error: true
+        run: python3 scripts/build_places.py
+
+      - name: Cámaras y dársenas (BA Data)
+        continue-on-error: true
+        run: python3 scripts/build_extras.py
+
+      - name: Denuncias, paradas, contenedores y ferias (BA Data + GeoServer)
+        continue-on-error: true
+        run: |
+          set -e
+          base=https://cdn.buenosaires.gob.ar/datosabiertos/datasets/atencion-ciudadana/sistema-unico-atencion-ciudadana/sistema-unico-de-atencion-ciudadana
+          y=$(date -u +%Y)
+          mkdir -p "$RUNNER_TEMP/suaci"
+          files=()
+          for year in $((y - 1)) $y; do
+            # the current year's file appears some weeks into January
+            if curl -fsSL --retry 3 -o "$RUNNER_TEMP/suaci/$year.csv" "$base-$year.csv"; then files+=("$RUNNER_TEMP/suaci/$year.csv"); fi
+          done
+          [ ${#files[@]} -gt 0 ]
+          python3 scripts/build_risk.py "${files[@]}"
+
+      - name: Guardar solo si cambió algo más que la fecha de descarga
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          for f in ('places.json', 'extras.json', 'risk.json'):
+              try:
+                  old = json.loads(subprocess.run(['git', 'show', f'HEAD:{f}'], capture_output=True, check=True).stdout)
+              except subprocess.CalledProcessError:
+                  continue  # a new file: keep it
+              new = json.load(open(f))
+              drop = lambda j: {k: v for k, v in j.items() if k != 'fetched'} if isinstance(j, dict) else j
+              if drop(old) == drop(new):
+                  subprocess.run(['git', 'checkout', '--', f], check=True)
+          PY
+          git status --short
+
+      - name: Commit y push
+        run: |
+          if git diff --quiet; then echo "Sin cambios"; exit 0; fi
+          # Vercel Hobby only deploys commits by the project's owner, so the commit is in Sebastian's name
+          git config user.name 'Sebastian Favaron'
+          git config user.email '19996944+sebasfavaron@users.noreply.github.com'
+          git add places.json extras.json risk.json
+          git commit -m "Datos del $(date -u +%Y-%m-%d)" -m "Refresco automático: $(git diff --cached --stat | tail -1)"
+          git push
