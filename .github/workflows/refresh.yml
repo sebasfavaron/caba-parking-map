@@ -18,7 +18,7 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -32,21 +32,65 @@ jobs:
         continue-on-error: true
         run: python3 scripts/build_extras.py
 
+      # The complaint files weigh 230-280 MB each and the city CDN drops long downloads from GitHub:
+      # keep them between runs, keyed by their Last-Modified date, and resume a cut download.
+      - name: Ver si la Ciudad actualizó las denuncias
+        id: suaci
+        run: |
+          base=https://cdn.buenosaires.gob.ar/datosabiertos/datasets/atencion-ciudadana/sistema-unico-atencion-ciudadana/sistema-unico-de-atencion-ciudadana
+          y=$(date -u +%Y); key=suaci
+          for year in $((y - 1)) $y; do
+            lm=$(curl -fsSI -m 30 "$base-$year.csv" | tr -d '\r' | awk -F': ' 'tolower($1)=="last-modified"{print $2}')
+            key="$key-$year-$(echo "$lm" | tr -cd '0-9A-Za-z')"
+          done
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: suaci
+          key: ${{ steps.suaci.outputs.key }}
+          restore-keys: suaci-
+
       - name: Denuncias, paradas, contenedores y ferias (BA Data + GeoServer)
-        timeout-minutes: 20
+        timeout-minutes: 35
         continue-on-error: true
+        env:
+          BASE: ${{ steps.suaci.outputs.base }}
+          HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
           set -e
-          base=https://cdn.buenosaires.gob.ar/datosabiertos/datasets/atencion-ciudadana/sistema-unico-atencion-ciudadana/sistema-unico-de-atencion-ciudadana
           y=$(date -u +%Y)
-          mkdir -p "$RUNNER_TEMP/suaci"
+          mkdir -p suaci
           files=()
           for year in $((y - 1)) $y; do
+            f="suaci/$year.csv"
+            if [ "$HIT" != true ]; then
+              # a copy of an older version is downloaded again; a cut download is resumed
+              head=$(curl -fsSI -m 30 "$BASE-$year.csv" | tr -d '\r')
+              want=$(echo "$head" | awk -F': ' 'tolower($1)=="content-length"{print $2}')
+              lm=$(echo "$head" | awk -F': ' 'tolower($1)=="last-modified"{print $2}')
+              [ "$(cat "$f.lm" 2>/dev/null)" = "$lm" ] || rm -f "$f"
+              echo "$lm" > "$f.lm"
+              for attempt in 1 2 3 4 5 6; do
+                [ -n "$want" ] && [ -f "$f" ] && [ "$(stat -c %s "$f")" = "$want" ] && break
+                curl -fsSL -C - --speed-limit 20000 --speed-time 60 -o "$f" "$BASE-$year.csv" || echo "corte en el intento $attempt"
+              done
+              [ -n "$want" ] && [ "$(stat -c %s "$f" 2>/dev/null || echo 0)" != "$want" ] && { echo "$year incompleto"; rm -f "$f"; }
+            fi
             # the current year's file appears some weeks into January
-            if curl -fsSL --retry 3 -o "$RUNNER_TEMP/suaci/$year.csv" "$base-$year.csv"; then files+=("$RUNNER_TEMP/suaci/$year.csv"); fi
+            [ -s "$f" ] && files+=("$f")
           done
           [ ${#files[@]} -gt 0 ]
           python3 scripts/build_risk.py "${files[@]}"
+
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true' && hashFiles('suaci/*.csv') != ''
+        continue-on-error: true
+        with:
+          path: suaci
+          key: ${{ steps.suaci.outputs.key }}
 
       - name: Guardar solo si cambió algo más que la fecha de descarga
         run: |
