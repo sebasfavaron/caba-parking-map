@@ -70,10 +70,11 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .locmsg { margin: 0; font-size: 13px; color: var(--soft); line-height: 1.4; }
 .locmsg:empty { display: none; }
 .near { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.near button { width: 100%; display: grid; grid-template-columns: 10px 1fr auto; gap: 10px; align-items: center; text-align: left;
+.near > li > button { width: 100%; display: grid; grid-template-columns: 10px 1fr auto; gap: 10px; align-items: center; text-align: left;
   background: transparent; border: 0; padding: 8px 4px; border-radius: 6px; color: var(--fg); cursor: pointer; font: inherit; }
-.near button:hover, .near button[aria-current="true"] { background: var(--bg); }
-.near i { width: 10px; height: 10px; border-radius: 50%; }
+.near > li > button:hover, .near > li > button[aria-current="true"] { background: var(--bg); }
+.near .card { margin: 2px 0 10px; border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.near > li > button i { width: 10px; height: 10px; border-radius: 50%; }
 .near .nm { font-weight: 600; line-height: 1.25; }
 .near .st { font-size: 12.5px; color: var(--soft); line-height: 1.3; }
 .soon-label { display: block; margin-top: 12px; }
@@ -196,6 +197,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     </div>
   </div>
 
+  <div id="cardHome" hidden></div>
   <div class="sec card" id="card" hidden>
     <div class="row"><span class="label">Cordón elegido</span><button class="x" id="cardClose" aria-label="Cerrar">×</button></div>
     <div class="street" id="cStreet"></div>
@@ -693,10 +695,23 @@ function openFromHash() {
   fit(D.bb[i*4] - 150, D.bb[i*4+1] - 150, D.bb[i*4+2] + 150, D.bb[i*4+3] + 150, 20);
   return true;
 }
+// the card opens right under its row when the chosen block is in a nearby list, otherwise in its own place
+function cardHome() {
+  const card = document.getElementById('card'), home = document.getElementById('cardHome');
+  if (home.nextElementSibling !== card) home.after(card);
+}
+function placeCard() {
+  let row = null;
+  for (const b of document.querySelectorAll('#near button, #soon button')) {
+    const on = selected >= 0 && b.dataset.i === String(selected);
+    if (on) { b.setAttribute('aria-current', 'true'); row = row || b; } else b.removeAttribute('aria-current');
+  }
+  if (row) row.parentNode.appendChild(document.getElementById('card')); else cardHome();
+}
 function showCard(i) {
   const card = document.getElementById('card');
   syncHash(i);
-  if (i < 0) { card.hidden = true; return; }
+  if (i < 0) { card.hidden = true; cardHome(); return; }
   card.hidden = false;
   document.getElementById('cStreet').textContent = titleCase(D.streets[D.st[i]]);
   const parts = [D.types[D.typ[i]] || 'Calle'];
@@ -712,6 +727,7 @@ function showCard(i) {
   const t = D.tariffs[D.tar[i]];
   document.getElementById('cTar').textContent = t ? `Estacionamiento medido: ${sentence(t).replace(/ - /g, ' · ')}` : 'Sin estacionamiento medido';
   if (!routeBusy) document.getElementById('cRouteTxt').textContent = route && route.i === i ? route.txt : '';
+  placeCard();
 }
 
 // interaction
@@ -887,7 +903,7 @@ function renderNear() {
   let list = nearest(me.x, me.y, 300, tOff); if (list.length < 5) list = nearest(me.x, me.y, 800, tOff);
   list = list.slice(0, 5);
   locMsg.textContent = list.length ? '' : 'No encontré lugares a menos de 800 m.';
-  nearUl.innerHTML = '';
+  cardHome(); nearUl.innerHTML = '';
   for (const { i, d, s } of list) nearUl.appendChild(nearRow(i, d, s, `${NOW_WORD[s]} ${until(i, tOff)}`));
   renderSoon();
 }
@@ -896,7 +912,7 @@ function nearRow(i, d, s, text) {
     b.innerHTML = '<i></i><span><div class="nm"></div><div class="st"></div></span><span class="d"></span>';
     b.querySelector('i').style.background = `var(${MODES.ahora.find(m => m.k === s).c})`;
     b.querySelector('.nm').textContent = blockName(i);
-    b.querySelector('.st').textContent = text;
+    b.querySelector('.st').textContent = text; b.dataset.i = i;
     b.querySelector('.d').textContent = `${Math.round(d / 10) * 10} m`;
     if (i === selected) b.setAttribute('aria-current', 'true');
     b.onclick = () => {
@@ -930,11 +946,12 @@ function renderSoon() {
   const box = document.getElementById('soonBox'), ul = document.getElementById('soon');
   if (!me || !D) { box.hidden = true; return; }
   const list = opening(me.x, me.y, 600).slice(0, 4);
-  box.hidden = !list.length; ul.innerHTML = '';
+  cardHome(); box.hidden = !list.length; ul.innerHTML = '';
   for (const { i, d, off, s } of list) {
     const h = (now.h + off) % 24, mins = off * 60 - Number(now.m);
     ul.appendChild(nearRow(i, d, s, `${NOW_WORD[s]} desde ${h === 0 ? 'la medianoche' : h === 1 ? 'la 1' : 'las ' + h} (en ${mins} min)`));
   }
+  placeCard();
 }
 // driving route from you to the start of the selected block, from the public OSRM server (OpenStreetMap data)
 let route = null, routeBusy = false, pendingRoute = -1, routeAt = 0;
