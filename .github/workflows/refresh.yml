@@ -18,19 +18,22 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
       - name: Garajes, motos y cargadores (OpenStreetMap + BA Data)
+        timeout-minutes: 10
         continue-on-error: true
         run: python3 scripts/build_places.py
 
       - name: Cámaras y dársenas (BA Data)
+        timeout-minutes: 5
         continue-on-error: true
         run: python3 scripts/build_extras.py
 
       - name: Denuncias, paradas, contenedores y ferias (BA Data + GeoServer)
+        timeout-minutes: 20
         continue-on-error: true
         run: |
           set -e
@@ -69,4 +72,6 @@ jobs:
           git config user.email '19996944+sebasfavaron@users.noreply.github.com'
           git add places.json extras.json risk.json
           git commit -m "Datos del $(date -u +%Y-%m-%d)" -m "Refresco automático: $(git diff --cached --stat | tail -1)"
+          # main may have moved while the job ran: only the three data files are ours
+          git pull --rebase -X theirs origin main
           git push
