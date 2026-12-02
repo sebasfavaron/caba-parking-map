@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Builds risk.json: where people report badly parked cars, plus bus stops and taxi ranks.
+"""Builds risk.json: where people report badly parked cars, plus what takes kerb space away:
+bus stops, taxi ranks, rubbish bins and street markets.
 
 Complaints come from BA Data, "Sistema Único de Atención Ciudadana" (the 147 / Boti reports),
 one CSV per year: https://data.buenosaires.gob.ar/dataset/sistema-unico-atencion-ciudadana
@@ -8,9 +9,9 @@ Download the yearly CSVs and pass their paths:
     python3 scripts/build_risk.py suaci2025.csv suaci2026.csv
 
 Only the count per 40 m cell leaves this script: no complaint id, time, channel or person data.
-Bus stops and taxi ranks come live from the city GeoServer.
+Bus stops, taxi ranks, bins and markets come live from the city GeoServer.
 """
-import csv, json, math, sys, urllib.request, datetime, os
+import csv, json, math, re, sys, urllib.request, datetime, os
 
 CELL = 40  # metres
 # the map's own flat projection (index.html, toWorld): rows are stored in its metres so the page does no maths
@@ -82,13 +83,48 @@ def cells(paths):
                 first, last = min(first, d), max(last, d)
     return grid, first, last
 
-def wfs(name):
+def features(name):
     url = ('https://geoserver.buenosaires.gob.ar/geoserver/ows?service=WFS&version=2.0.0&request=GetFeature'
            f'&typeName=catalogo_og_130:{name}&outputFormat=application/json&srsName=EPSG:4326')
-    with urllib.request.urlopen(url, timeout=60) as r:
-        j = json.load(r)
-    return [[round(f['geometry']['coordinates'][0], 6), round(f['geometry']['coordinates'][1], 6), f['properties'].get('dir') or '']
-            for f in j['features'] if f.get('geometry')]
+    for attempt in range(4):  # the GeoServer stalls now and then
+        try:
+            with urllib.request.urlopen(url, timeout=180) as r:
+                j = json.load(r)
+            break
+        except (TimeoutError, OSError):
+            if attempt == 3:
+                raise
+    return [f for f in j['features'] if f.get('geometry')]
+
+def ll(f):
+    return round(f['geometry']['coordinates'][0], 6), round(f['geometry']['coordinates'][1], 6)
+
+def wfs(name):
+    return [[*ll(f), f['properties'].get('dir') or ''] for f in features(name)]
+
+def world(f):
+    lon, lat = ll(f)
+    return [round((lon - MAP_LON0) * MAP_KX), round(-(lat - MAP_LAT0) * MAP_KY)]
+
+def bins():
+    # 32,000 bins: map metres and kind only (0 rubbish, 1 recycling), the address would triple the file
+    return [world(f) + [0] for f in features('contenedores_negros')] + [world(f) + [1] for f in features('contenedores_verdes')]
+
+DAYS = {'LUNES': 1, 'MARTES': 2, 'MIERCOLES': 3, 'MIÉRCOLES': 3, 'JUEVES': 4, 'VIERNES': 5, 'SABADO': 6, 'SÁBADO': 6, 'DOMINGO': 0}
+
+def markets():
+    # neighbourhood food markets: one row per day and place, with the hours they hold the street
+    out = []
+    for f in features('ferias_itinerantes_abastecimiento_barrial'):
+        p = f['properties']
+        hrs = re.findall(r'(\d{1,2})[:.](\d{2})', p.get('hor') or '')
+        h0, h1 = (int(hrs[0][0]) + int(hrs[0][1]) / 60, int(hrs[1][0]) + int(hrs[1][1]) / 60) if len(hrs) >= 2 else (8, 14)
+        out.append([*ll(f), DAYS.get((p.get('dia') or '').strip().upper(), -1), h0, h1, p.get('dir') or '', p.get('obs_dir') or ''])
+    return out
+
+def fairs():
+    # craft and book fairs: places only, the layer has no days or hours
+    return [[*ll(f), f['properties'].get('nam') or '', f['properties'].get('tip') or ''] for f in features('espacios_feriales')]
 
 def main():
     grid, first, last = cells(sys.argv[1:])
@@ -111,12 +147,16 @@ def main():
         },
         'bus': wfs('colectivos_caba_paradas'),
         'taxi': wfs('paradas_taxis'),
+        'bins': bins(),
+        'markets': markets(),
+        'fairs': fairs(),
     }
     dst = os.path.join(os.path.dirname(__file__), '..', 'risk.json')
     with open(dst, 'w') as f:
         json.dump(out, f, ensure_ascii=False, separators=(',', ':'))
     print(len(rows), 'cells', out['complaints']['total'], 'q', out['complaints']['q'], first, last,
-          len(out['bus']), 'bus', len(out['taxi']), 'taxi', os.path.getsize(dst) // 1024, 'KB')
+          len(out['bus']), 'bus', len(out['taxi']), 'taxi', len(out['bins']), 'bins', len(out['markets']), 'markets',
+          len(out['fairs']), 'fairs', os.path.getsize(dst) // 1024, 'KB')
 
 if __name__ == '__main__':
     main()

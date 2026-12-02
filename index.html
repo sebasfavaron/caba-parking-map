@@ -105,7 +105,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .legend .ico { width: 12px; height: 12px; justify-self: center; box-sizing: border-box; }
 .legend .ico.cam { border-radius: 50%; background: var(--stop); border: 3px solid var(--panel); outline: 1.5px solid var(--stop); }
 .legend .ico.bay { border-radius: 2px; background: var(--hours); }
-.legend .ico.risk { width: 14px; height: 14px; border-radius: 2px; background: linear-gradient(90deg, color-mix(in srgb, var(--no) 15%, transparent), color-mix(in srgb, var(--no) 60%, transparent)); }
+.legend .ico.risk { width: 18px; height: 8px; border-radius: 4px; background: linear-gradient(90deg, color-mix(in srgb, var(--no) 15%, transparent), color-mix(in srgb, var(--no) 60%, transparent)); }
+.legend .ico.bin { width: 9px; height: 9px; background: var(--soft); }
+.legend .ico.mkt { border-radius: 50%; background: var(--angle); border: 2px solid var(--panel); outline: 1.5px solid var(--angle); }
 .legend .ico.bus { border-radius: 50%; background: var(--prog); width: 10px; height: 10px; }
 .legend button[aria-pressed="false"] .ico { opacity: .25; }
 .legend .old { color: var(--soft); font-size: 12px; }
@@ -521,7 +523,7 @@ function draw() {
     ctx.beginPath(); for (const i of ids) strokeSeg(i);
     ctx.strokeStyle = colors['--accent']; ctx.globalAlpha = 0.28; ctx.lineWidth = lw + 10; ctx.stroke(); ctx.globalAlpha = 1;
   }
-  drawRisk();
+  drawRisk(lw);
   // while following you live, drop the no-parking kerbs so the map reads at a glance from the car
   const live = mode === 'ahora' && (watchId !== null || hunt);
   for (const it of MODES[mode]) {
@@ -577,7 +579,7 @@ function draw() {
 
 // traffic cameras and loading bays (BA Data). Both files are old, so their year is shown wherever they appear
 let X = null;
-const layerOn = { cam: true, bay: true, risk: true, bus: true };
+const layerOn = { cam: true, bay: true, risk: true, bus: true, bin: true, mkt: true };
 let R = null; // where neighbours report badly parked cars (147 / Boti), and bus stops and taxi ranks
 try { const v = JSON.parse(localStorage.getItem('layers') || 'null'); if (v) Object.assign(layerOn, v); } catch (e) {}
 const CAM_WORD = ['analítica de video', 'control de velocidad', 'control de camiones'];
@@ -605,32 +607,55 @@ function loadRisk() {
     R = {
       cells: c.rows, cell: c.cell, q: c.q, from: c.from, to: c.to, page: c.page, total: c.total,
       bus: j.bus.map(pt), taxi: j.taxi.map(pt), stopsDate: j.fetched,
+      bins: j.bins,
+      markets: j.markets.map(m => ({ ...pt(m), day: m[2], h0: m[3], h1: m[4], a: m[5], place: m[6] })),
+      fairs: j.fairs.map(f => ({ ...pt(f), name: f[2], kind: f[3] })),
     };
+    kerbSums();
     const d = t => t.split('-').reverse().join('/');
     document.getElementById('riskSrc').innerHTML =
       `Denuncias por autos mal estacionados (147, Boti y la app): <a href="${R.page}" target="_blank" rel="noopener">BA Data</a>, del ${d(R.from)} al ${d(R.to)}, contadas en cuadrados de ${R.cell} m. ` +
-      `Paradas de colectivo y de taxi: GeoServer, bajadas el ${d(R.stopsDate)}.`;
+      `Paradas de colectivo y de taxi, contenedores de basura y ferias: GeoServer, bajados el ${d(R.stopsDate)}.`;
     renderLayers(); if (selected >= 0) showCard(selected); dirty = true;
   }).catch(() => {});
 }
-// four shades of red: how a 40 m square compares with the rest of the city
-const riskLevel = n => n >= R.q[2] ? 3 : n >= R.q[1] ? 2 : n >= R.q[0] ? 1 : 0;
 const MON = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 const monthYear = d => `${MON[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}`;
-function drawRisk() {
-  if (!R || !layerOn.risk || view.k < 0.08) return;
-  const s = R.cell * view.k, h = R.cell / 2, A = [0.07, 0.14, 0.24, 0.36];
-  const paths = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
-  for (const r of R.cells) {
-    const sx = (r[0] - h) * view.k + view.tx, sy = (r[1] - h) * view.k + view.ty;
-    if (sx > W || sy > H || sx < -s || sy < -s) continue;
-    paths[riskLevel(r[2])].rect(sx, sy, s, s);
+// a red band along each kerb, darker the more reports it has compared with the rest of the city
+function drawRisk(lw) {
+  if (!kerbLvl || !layerOn.risk) return;
+  const A = [0, 0.16, 0.3, 0.48], wide = lw + Math.max(4, Math.min(22, 9 * view.k));
+  ctx.strokeStyle = colors['--no']; ctx.lineWidth = wide;
+  for (let l = 1; l < 4; l++) {
+    const ids = riskIds[l]; ctx.beginPath();
+    for (let j = 0; j < ids.length; j++) if (visible(ids[j], 20)) strokeSeg(ids[j]);
+    ctx.globalAlpha = A[l]; ctx.stroke();
   }
-  ctx.fillStyle = colors['--no'];
-  for (let l = 0; l < 4; l++) { ctx.globalAlpha = A[l]; ctx.fill(paths[l]); }
   ctx.globalAlpha = 1;
 }
+function drawSpace() {
+  if (!R) return;
+  const pad = 12, on = (x, y) => { const sx = x * view.k + view.tx, sy = y * view.k + view.ty; return sx > -pad && sy > -pad && sx < W + pad && sy < H + pad ? [sx, sy] : null; };
+  if (layerOn.bin && view.k >= 1.2) {
+    const r = view.k >= 2.5 ? 3.5 : 2.5;
+    ctx.fillStyle = colors['--soft'];
+    ctx.beginPath();
+    for (const b of R.bins) { const q = on(b[0], b[1]); if (q) ctx.rect(q[0] - r, q[1] - r, r * 2, r * 2); }
+    ctx.fill();
+  }
+  if (layerOn.mkt && view.k >= 0.3) {
+    const big = view.k >= 1.2;
+    for (const m of [...R.markets, ...R.fairs]) {
+      const q = on(m.x, m.y); if (!q) continue;
+      ctx.beginPath(); ctx.arc(q[0], q[1], big ? 7 : 4, 0, Math.PI * 2);
+      ctx.fillStyle = colors['--angle']; ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = colors['--bg']; ctx.stroke();
+      if (big) { ctx.beginPath(); ctx.arc(q[0], q[1], 2.5, 0, Math.PI * 2); ctx.fillStyle = colors['--bg']; ctx.fill(); }
+    }
+  }
+}
 function drawStops() {
+  drawSpace();
   if (!R || !layerOn.bus || view.k < 0.6) return;
   const big = view.k >= 1.2, pad = 12;
   for (const [list, col] of [[R.bus, '--prog'], [R.taxi, '--fg']]) {
@@ -644,7 +669,7 @@ function drawStops() {
   }
 }
 // reports next to every kerb, worked out once: a report sits on the street's centre line, so it counts for both sides
-let kerbBad = null, kerbDep = null, badSorted = null;
+let kerbBad = null, kerbDep = null, badSorted = null, kerbLvl = null, riskIds = null;
 function kerbSums() {
   const n = D.st.length, cell = R.cell, grid = new Map();
   for (const r of R.cells) {
@@ -664,9 +689,26 @@ function kerbSums() {
     kerbBad[i] = b; kerbDep[i] = d;
   }
   badSorted = Float64Array.from(kerbBad).sort();
+  // three shades: above half, above 80% and above 95% of the city's kerbs
+  const at = f => badSorted[Math.min(n - 1, Math.floor(f * n))];
+  const t = [at(.5), at(.8), at(.95)];
+  kerbLvl = new Uint8Array(n); riskIds = [[], [], [], []];
+  for (let i = 0; i < n; i++) {
+    const b = kerbBad[i], l = !b ? 0 : b > t[2] ? 3 : b > t[1] ? 2 : b > t[0] ? 1 : 0;
+    kerbLvl[i] = l; riskIds[l].push(i);
+  }
 }
 // share of kerbs with fewer reports than this one
 const rankOf = v => { let lo = 0, hi = badSorted.length; while (lo < hi) { const m = (lo + hi) >> 1; if (badSorted[m] < v) lo = m + 1; else hi = m; } return lo / badSorted.length; };
+function closestKerb(wx, wy, r) {
+  const C = D.CELL; let best = -1, bd = r;
+  for (let cx = Math.floor((wx - r) / C); cx <= Math.floor((wx + r) / C); cx++)
+    for (let cy = Math.floor((wy - r) / C); cy <= Math.floor((wy + r) / C); cy++) {
+      const a = D.grid.get(cx * 100000 + cy); if (!a) continue;
+      for (const k of a) { const d = distTo(k, wx, wy); if (d < bd) { bd = d; best = k; } }
+    }
+  return best;
+}
 // what the reports and the stops say about kerb i
 function riskFor(i) {
   if (!R) return '';
@@ -687,13 +729,39 @@ function riskFor(i) {
   const bus = stop(R.bus.filter(onStreet), 15), taxi = stop(R.taxi.filter(onStreet), 15);
   if (bus) out.push(`Parada de colectivo en esta cuadra (${bus.p.a}): frente a la parada no se puede estacionar.`);
   if (taxi) out.push(`Parada de taxis en esta cuadra (${taxi.p.a}).`);
+  // bins stand in the parking lane: a bin counts for the kerb it is closest to, so the other side of a narrow street keeps its own
+  let nb = 0, ng = 0;
+  for (const b of R.bins) {
+    if (b[0] < bb[i*4] - 8 || b[0] > bb[i*4+2] + 8 || b[1] < bb[i*4+1] - 8 || b[1] > bb[i*4+3] + 8) continue;
+    if (distTo(i, b[0], b[1]) <= 8 && closestKerb(b[0], b[1], 8) === i) b[2] ? ng++ : nb++;
+  }
+  if (nb || ng) {
+    const parts = [];
+    if (nb) parts.push(`${nb} ${nb === 1 ? 'contenedor' : 'contenedores'} de basura`);
+    if (ng) parts.push(`${ng} de reciclables`);
+    out.push(`${cap(parts.join(' y '))} de este lado: ${nb + ng === 1 ? 'ocupa' : 'ocupan'} lugar en el cordón.`);
+  }
+  const DAYN = ['domingos', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábados'];
+  const hh = h => `${Math.floor(h)}${h % 1 ? ':' + String(Math.round(h % 1 * 60)).padStart(2, '0') : ''}`;
+  for (const m of R.markets) {
+    const d = distTo(i, m.x, m.y); if (d > 100) continue;
+    const today = m.day === now.dow, live = today && now.h >= m.h0 && now.h < m.h1;
+    const when = live ? 'hoy, ahora' : today ? 'hoy' : `los ${DAYN[m.day] || 'días de feria'}`;
+    out.push(`Feria de la Ciudad a ${Math.round(d)} m (${m.place || m.a}), ${when} de ${hh(m.h0)} a ${hh(m.h1)}: puede ocupar la calle.`);
+  }
+  for (const f of R.fairs) {
+    const d = distTo(i, f.x, f.y); if (d > 100) continue;
+    out.push(`Espacio ferial ${f.name}${f.kind ? ` (${f.kind.toLowerCase()})` : ''} a ${Math.round(d)} m.`);
+  }
   return out.join(' ');
 }
 function renderLayers() {
   const ul = document.getElementById('layers');
   const items = [];
   if (R) items.push(['risk', 'Denuncias por mal estacionamiento', R.total[0], `${monthYear(R.from)} a ${monthYear(R.to)}`],
-                    ['bus', 'Paradas de colectivo y taxi', R.bus.length + R.taxi.length, `dato de ${yearOf(R.stopsDate)}`]);
+                    ['bus', 'Paradas de colectivo y taxi', R.bus.length + R.taxi.length, `dato de ${yearOf(R.stopsDate)}`],
+                    ['bin', 'Contenedores de basura', R.bins.length, `dato de ${yearOf(R.stopsDate)}`],
+                    ['mkt', 'Ferias', R.markets.length + R.fairs.length, `dato de ${yearOf(R.stopsDate)}`]);
   if (X) items.push(['cam', 'Cámaras de control', X.cams.length, `dato de ${yearOf(X.camDate)}`],
                     ['bay', 'Dársenas de carga y descarga', X.bays.length, `dato de ${yearOf(X.bayDate)}`]);
   if (!items.length) { ul.hidden = true; return; }
